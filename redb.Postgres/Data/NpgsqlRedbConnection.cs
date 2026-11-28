@@ -307,6 +307,57 @@ namespace redb.Postgres.Data
             }
         }
 
+        /// <summary>
+        /// <see cref="QueryAsync{T}(string, object[], CancellationToken)"/> with a second statement in the same batch, one
+        /// round trip: <paramref name="sql"/> with its <paramref name="parameters"/> maps to <typeparamref name="T1"/>,
+        /// <paramref name="then"/>, which takes no parameters, to <typeparamref name="T2"/>. The first statement is sent as
+        /// it is, so its plan and its rows are those of a query of its own (a list page and the scheme hash it is read by).
+        /// </summary>
+        public Task<(List<T1> First, List<T2> Second)> QueryThenAsync<T1, T2>(
+            string sql, object[] parameters, string then, CancellationToken cancellationToken)
+            where T1 : new() where T2 : new()
+            // One command, one span, as the context gives every query (RedbContextBase).
+            => redb.Core.Diagnostics.RedbTelemetry.Enabled
+                ? redb.Core.Diagnostics.RedbTelemetry.RunAsync(redb.Core.Diagnostics.RedbTelemetry.Query,
+                    () => QueryThenCoreAsync<T1, T2>(sql, parameters, then, cancellationToken))
+                : QueryThenCoreAsync<T1, T2>(sql, parameters, then, cancellationToken);
+
+        private async Task<(List<T1> First, List<T2> Second)> QueryThenCoreAsync<T1, T2>(
+            string sql, object[] parameters, string then, CancellationToken cancellationToken)
+            where T1 : new() where T2 : new()
+        {
+            using var _guard = EnterCommand();
+            var conn = await GetOpenConnectionAsync(cancellationToken);
+            try
+            {
+                await using var main = CreateCommand(conn, sql, parameters);
+                await using var batch = new NpgsqlBatch(conn, main.Transaction);
+                var statement = new NpgsqlBatchCommand(main.CommandText);
+                foreach (NpgsqlParameter p in main.Parameters)
+                    statement.Parameters.Add(p.Clone());
+                batch.BatchCommands.Add(statement);
+                batch.BatchCommands.Add(new NpgsqlBatchCommand(then));
+                await using var reader = await batch.ExecuteReaderAsync(cancellationToken);
+                var first = new List<T1>();
+                var mapper1 = new RedbRowMapper<T1>();
+                while (await reader.ReadAsync(cancellationToken))
+                    first.Add(mapper1.MapRow(reader));
+                var second = new List<T2>();
+                if (await reader.NextResultAsync(cancellationToken))
+                {
+                    var mapper2 = new RedbRowMapper<T2>();
+                    while (await reader.ReadAsync(cancellationToken))
+                        second.Add(mapper2.MapRow(reader));
+                }
+                return (first, second);
+            }
+            catch (Exception ex)
+            {
+                await RollbackOrphanTransactionAsync(conn, ex);
+                throw;
+            }
+        }
+
         private async Task<List<T>> QueryCoreAsync<T>(NpgsqlConnection conn, string sql, object[] parameters, CancellationToken cancellationToken) where T : new()
         {
             await using var cmd = CreateCommand(conn, sql, parameters);
@@ -910,11 +961,43 @@ namespace redb.Postgres.Data
         {
             await using var cmd = CreateCommand(conn, sql, parameters);
             var result = await cmd.ExecuteScalarAsync(cancellationToken);
-            
+
             if (result == null || result == DBNull.Value)
                 return null;
-            
+
             return result.ToString();
+        }
+
+        /// <summary>
+        /// <see cref="ExecuteJsonAsync(string, object[], CancellationToken)"/> with a statement before it and one after it,
+        /// all three in one batch, so one round trip. <paramref name="before"/> and <paramref name="after"/> take no
+        /// parameters and must return no rows (a <c>DO</c> block): the result is the JSON of <paramref name="sql"/>.
+        /// Outside an explicit transaction PostgreSQL runs the batch as one implicit transaction, so a transaction-local
+        /// setting made by <paramref name="before"/> ends with the batch, also when <paramref name="sql"/> fails.
+        /// </summary>
+        public async Task<string?> ExecuteJsonBetweenAsync(string before, string sql, object[] parameters, string after,
+            CancellationToken cancellationToken)
+        {
+            using var _guard = EnterCommand();
+            var conn = await GetOpenConnectionAsync(cancellationToken);
+            try
+            {
+                await using var main = CreateCommand(conn, sql, parameters);
+                await using var batch = new NpgsqlBatch(conn, main.Transaction);
+                batch.BatchCommands.Add(new NpgsqlBatchCommand(before));
+                var statement = new NpgsqlBatchCommand(main.CommandText);
+                foreach (NpgsqlParameter p in main.Parameters)
+                    statement.Parameters.Add(p.Clone());
+                batch.BatchCommands.Add(statement);
+                batch.BatchCommands.Add(new NpgsqlBatchCommand(after));
+                var result = await batch.ExecuteScalarAsync(cancellationToken);
+                return result == null || result == DBNull.Value ? null : result.ToString();
+            }
+            catch (Exception ex)
+            {
+                await RollbackOrphanTransactionAsync(conn, ex);
+                throw;
+            }
         }
         
         /// <summary>

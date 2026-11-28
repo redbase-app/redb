@@ -368,6 +368,50 @@ public class SqlRedbConnection : IRedbConnection
         }
     }
 
+    /// <summary>
+    /// One batch, read result set by result set: the first maps to <typeparamref name="T1"/>, the second, when the batch
+    /// returns one, to <typeparamref name="T2"/>. For statements whose results belong together and should cost one round
+    /// trip (a list page and the structure hash of its scheme).
+    /// </summary>
+    public Task<(List<T1> First, List<T2> Second)> QueryResultSetsAsync<T1, T2>(
+        string sql, object[] parameters, CancellationToken cancellationToken)
+        where T1 : new() where T2 : new()
+        // One command, one span, as the context gives every query (RedbContextBase).
+        => redb.Core.Diagnostics.RedbTelemetry.Enabled
+            ? redb.Core.Diagnostics.RedbTelemetry.RunAsync(redb.Core.Diagnostics.RedbTelemetry.Query,
+                () => QueryResultSetsCoreAsync<T1, T2>(sql, parameters, cancellationToken))
+            : QueryResultSetsCoreAsync<T1, T2>(sql, parameters, cancellationToken);
+
+    private async Task<(List<T1> First, List<T2> Second)> QueryResultSetsCoreAsync<T1, T2>(
+        string sql, object[] parameters, CancellationToken cancellationToken)
+        where T1 : new() where T2 : new()
+    {
+        using var _guard = EnterCommand();
+        var conn = await GetOpenConnectionAsync(cancellationToken);
+        try
+        {
+            await using var cmd = CreateCommand(conn, sql, parameters);
+            await using var reader = await NormalizeCancelAsync(() => cmd.ExecuteReaderAsync(cancellationToken), cancellationToken);
+            var first = await ReadSetAsync<T1>(reader, cancellationToken);
+            var second = await reader.NextResultAsync(cancellationToken) ? await ReadSetAsync<T2>(reader, cancellationToken) : new List<T2>();
+            return (first, second);
+        }
+        catch (Exception ex)
+        {
+            await RollbackOrphanTransactionAsync(conn, ex);
+            throw;
+        }
+    }
+
+    private static async Task<List<T>> ReadSetAsync<T>(SqlDataReader reader, CancellationToken cancellationToken) where T : new()
+    {
+        var results = new List<T>();
+        var mapper = new SqlRowMapper<T>();
+        while (await reader.ReadAsync(cancellationToken))
+            results.Add(mapper.MapRow(reader));
+        return results;
+    }
+
     private async Task<List<T>> QueryCoreAsync<T>(SqlConnection conn, string sql, object[] parameters, CancellationToken cancellationToken) where T : new()
     {
         await using var cmd = CreateCommand(conn, sql, parameters);

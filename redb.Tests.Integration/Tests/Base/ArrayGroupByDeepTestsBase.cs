@@ -271,6 +271,51 @@ public abstract class ArrayGroupByDeepTestsBase
         rows.ToDictionary(r => r.Label, r => r.Count).Should().BeEquivalentTo(expected);
     }
 
+    // Two fields of the element (Label and Value), each joined to its element: the shape of E142, with its condition and
+    // its window. SQL Server joined the second field as a many-to-many merge before it carried a hash-join hint.
+    [Fact]
+    public async Task Nested_SelectMany_TwoElementFields_WithACondition_MatchesTheObjects()
+    {
+        var marker = NewMarker();
+        var seeded = await SeedVariedAsync(marker);
+
+        var rows = await Own(marker)
+            .GroupByArray(e => e.Contacts!.SelectMany(c => c.Metadata!), m => m.Label)
+            .WithWindow(w => w.OrderByDesc(g => Agg.Count(g)))
+            .SelectAsync(g => new
+            {
+                Label = g.Key,
+                Entries = Agg.Count(g),
+                OfA = Agg.Count(g, m => m.Value == "a"),
+                Rank = Win.Rank()
+            });
+
+        var expected = seeded.SelectMany(e => e.Props.Contacts!).SelectMany(c => c.Metadata ?? [])
+            .GroupBy(m => m.Label)
+            .Select(g => new { Label = g.Key, Entries = g.Count(), OfA = g.Count(m => m.Value == "a") })
+            .ToList();
+        rows.Select(r => new { r.Label, r.Entries, r.OfA }).Should().BeEquivalentTo(expected);
+        foreach (var r in rows)
+            r.Rank.Should().Be(1 + expected.Count(x => x.Entries > r.Entries), $"the rank of {r.Label} by its count");
+    }
+
+    [Fact]
+    public async Task Nested_SelectMany_TwoElementFields_WithoutACondition_MatchesTheObjects()
+    {
+        await SeedVariedAsync(NewMarker());
+        var all = await Redb.Query<EmployeeProps>().ToListAsync();
+
+        var rows = await Redb.Query<EmployeeProps>()
+            .GroupByArray(e => e.Contacts!.SelectMany(c => c.Metadata!), m => m.Label)
+            .SelectAsync(g => new { Label = g.Key, Entries = Agg.Count(g), OfA = Agg.Count(g, m => m.Value == "a") });
+
+        var expected = all.SelectMany(e => e.Props.Contacts ?? []).SelectMany(c => c.Metadata ?? [])
+            .GroupBy(m => m.Label)
+            .Select(g => new { Label = g.Key, Entries = g.Count(), OfA = g.Count(m => m.Value == "a") })
+            .ToList();
+        rows.Should().BeEquivalentTo(expected);
+    }
+
     [Fact]
     public void Nested_SelectManyWithAResultSelector_IsRefused()
     {

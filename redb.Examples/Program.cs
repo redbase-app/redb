@@ -160,6 +160,7 @@ class Program
 
         var efKey = EfPlatformKey;
         var runs = new List<(string Platform, ExampleResult Result)>();
+        var runAt = DateTimeOffset.UtcNow; var runId = Guid.NewGuid();
 
         // Pass 1: redb, default settings. Pass 2: EF Core.
         await RunPassAsync(platformKey, redbToRun, redb, () => CommandCounters.Redb, runs);
@@ -195,7 +196,7 @@ class Program
         // Save results to the separate results database and print them from there
         await WithResultsDbAsync(async resultsDb =>
         {
-            await SaveResultsAsync(resultsDb, runs);
+            await SaveResultsAsync(resultsDb, runs, runAt, runId, redb.Configuration.EnablePvtPrefilter);
             await PrintSavedResultsAsync(resultsDb, runs.Select(r => BaseId(r.Result.Id)).ToHashSet(), platformKey);
         });
     }
@@ -413,7 +414,7 @@ class Program
     /// twin (E010_ef) is stored with its redb example (E010), under the EF platform key, so both sides
     /// sit in one object. Other platforms already stored for an example are kept.
     /// </summary>
-    private static async Task SaveResultsAsync(IRedbService redb, List<(string Platform, ExampleResult Result)> runs)
+    private static async Task SaveResultsAsync(IRedbService redb, List<(string Platform, ExampleResult Result)> runs, DateTimeOffset runAt, Guid runId, bool planner)
     {
         Console.WriteLine();
         Console.WriteLine("=== SAVING RESULTS ===");
@@ -483,6 +484,7 @@ class Program
         if (toSave.Count > 0)
         {
             await redb.SaveAsync(toSave);
+            await ExampleRunLog.SaveAsync(redb, existingByKey, runs, runAt, runId, planner);
         }
 
         Console.WriteLine($"Results saved: {saved} new, {updated} updated (batch)");

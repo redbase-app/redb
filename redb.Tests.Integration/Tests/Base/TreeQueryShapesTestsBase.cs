@@ -208,6 +208,24 @@ public abstract class TreeQueryShapesTestsBase
     }
 
     [Fact]
+    public async Task TreeArrayGrouping_TwoElementFields_CountsOnlyTheSubtree()
+    {
+        // Two fields of the element (Type and IsVerified), each joined to its element, over the subtree.
+        var rootId = await SeedEmployeeTreeAsync();
+        var nodes = await Redb.TreeQuery<EmployeeProps>(rootId).ToListAsync();
+        nodes.Should().NotBeEmpty("precondition: the subtree holds employees");
+
+        var rows = await Redb.TreeQuery<EmployeeProps>(rootId)
+            .GroupByArray(e => e.Contacts!, c => c.Type)
+            .SelectAsync(g => new { Type = g.Key, Count = Agg.Count(g), Verified = Agg.Count(g, c => c.IsVerified == true) });
+
+        var expected = nodes.SelectMany(n => n.Props.Contacts ?? []).GroupBy(c => c.Type)
+            .Select(g => new { Type = g.Key, Count = g.Count(), Verified = g.Count(c => c.IsVerified) })
+            .ToList();
+        rows.Should().BeEquivalentTo(expected);
+    }
+
+    [Fact]
     public async Task TreeArrayGrouping_WithWhereAndLevel_CountsTheNodesTheListReturns()
     {
         var rootId = await SeedEmployeeTreeAsync();

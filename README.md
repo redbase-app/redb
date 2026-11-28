@@ -290,6 +290,48 @@ if (problems.Count > 0)
     return HealthCheckResult.Degraded(string.Join("; ", problems.Select(p => p.Message)));
 ```
 
+**Free provider: the value indexes read before 4.4.0.** redb 4.3.0 (PostgreSQL) and 4.4.0 (all three providers)
+replaced the value indexes that lead with the object, `(_id_structure, _id_object, <value>)` and on PostgreSQL the
+covering `IX__values__structure_object_lookup`, with indexes that lead with the value: the new ones serve a filter on a
+field, the old ones served reading the values of a known object. If queries of the free provider got slower after that
+upgrade (on PostgreSQL, one query over a whole scheme of 38 million values went from 8.8 s to 18-20 s), a script per
+provider brings the old indexes back under names of their own, `IX__values__free_*`, which later upgrades neither drop
+nor check. Nothing runs it automatically and it is not part of the NuGet packages: take it from the repository and run
+it once per database.
+
+- PostgreSQL: [`redb.Postgres/sql/maintenance/free_value_indexes.sql`](redb.Postgres/sql/maintenance/free_value_indexes.sql),
+  `psql -d <database> -f free_value_indexes.sql`, outside a transaction (it builds `CONCURRENTLY`, reads and writes go on).
+- SQL Server: [`redb.MSSql/sql/maintenance/free_value_indexes.sql`](redb.MSSql/sql/maintenance/free_value_indexes.sql),
+  `sqlcmd -S <server> -d <database> -i free_value_indexes.sql`. Writes to `_values` wait while an index is built; on
+  Enterprise, Developer and Azure SQL add `WITH (ONLINE = ON)` to each `CREATE`.
+- SQLite: [`redb.SQLite/sql/maintenance/free_value_indexes.sql`](redb.SQLite/sql/maintenance/free_value_indexes.sql),
+  `sqlite3 <file> < free_value_indexes.sql`, with the application stopped or idle.
+
+Every index there is updated on each save of a value: on PostgreSQL the covering one took about 1.7 GB on 38 million
+values, and on SQLite the string index holds every string in full. Run the script only if free queries got slower; on
+SQL Server keep an index only if its usage counters show reads. Running it again is safe, and the file lists the
+statements that remove the indexes. Pro with the planner on (the default) does not need them; Pro with
+`EnablePvtPrefilter = false` reads the same forms as the free provider and may gain from them as well.
+
+**Planner statistics after a bulk load.** After a redb import, a seed or a large migration, refresh the planner
+statistics again once the application has saved its first new objects, or on a schedule:
+`await redb.Maintenance.AnalyzeAsync()` for the whole database, or `AnalyzeTableAsync("_values")` for the table that
+matters most. A refresh corrects estimates that went stale; it is not a cure for every slow plan.
+
+- SQL Server: `AnalyzeAsync` runs `sp_updatestats`, `AnalyzeTableAsync` runs `UPDATE STATISTICS`. The statistics of
+  `_values` are built while every object id of the load sits in one block; objects saved later get ids beyond the
+  block of value ids that follows it. `_objects` refreshes its statistics by itself long before `_values` reaches its
+  own threshold, the two then disagree, and queries over a whole scheme can take a nested-loops plan that runs five to
+  ten times slower. In our test a grouping went from 89 ms to 840 ms once a few hundred new objects were saved and the
+  statistics of `_objects` were refreshed, and back to 109 ms after `UPDATE STATISTICS _values`, which took 3 seconds on
+  8.4 million rows.
+- SQLite never refreshes statistics by itself. `AnalyzeAsync` runs `PRAGMA analysis_limit = <limit>; ANALYZE` with the
+  limit from `MaintenanceAnalysisLimit` (default 1000): a bounded sample that is fast but gives rough counts per field.
+  For a full pass set `MaintenanceAnalysisLimit = 0` before the call, or run `PRAGMA analysis_limit = 0; ANALYZE;`
+  yourself; in our test that took 6 seconds on a 2.45 GB file.
+- PostgreSQL: autovacuum analyzes a table once enough of its rows changed, so statistics catch up on their own over
+  time. After a bulk load run `ANALYZE` (or `AnalyzeAsync`) right away rather than wait for it.
+
 ### Client-side: Blazor WebAssembly & mobile
 
 Both run on `redb.SQLite.Pro` — it is pure C#, while the Free tier hosts its SQL functions in a native

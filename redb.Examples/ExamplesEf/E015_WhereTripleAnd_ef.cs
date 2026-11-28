@@ -8,8 +8,7 @@ namespace redb.Examples.ExamplesEf;
 
 /// <summary>
 /// EF Core twin of <see cref="E015_WhereTripleAnd"/>: three conditions, highest salary first, top 100 whole
-/// employees. The redb example reports the time of its first list; so does this one. The planner phases
-/// it prints after that are redb's own and have no EF counterpart.
+/// employees. Both sides time the same span: the query and the materialization of whole objects.
 /// </summary>
 [ExampleMeta("E015_ef", "EF: Where - Triple AND", "Query", ExampleTier.Free, 1, "EF")]
 public class E015_WhereTripleAnd_ef : EfExampleBase

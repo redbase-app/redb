@@ -308,6 +308,18 @@ public class GlobalMetadataCache
     /// Check if types by ID cache has data.
     /// </summary>
     public bool HasTypesByIdCache => !GetCache().TypeById.IsEmpty;
+
+    /// <summary>
+    /// The <c>_types</c> table of this domain by id, once <see cref="CacheTypesById"/> has stored it (every caller
+    /// stores the whole table), or null when nothing is cached or the cache is off. Cleared with the rest of the
+    /// domain cache (<see cref="Clear"/>).
+    /// </summary>
+    public IReadOnlyDictionary<long, RedbTypeInfo>? GetTypesById()
+    {
+        var cache = GetCache();
+        if (!cache.Enabled || cache.TypeById.IsEmpty) return null;
+        return cache.TypeById;
+    }
     
     // ===== CLR TYPE REGISTRY (former AutomaticTypeRegistry) =====
     
