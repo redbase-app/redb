@@ -976,6 +976,44 @@ public abstract partial class SchemeSyncProviderBase : ISchemeSyncProvider, ISch
     // === TYPE HELPERS (platform-agnostic) ===
     // ============================================================
 
+    /// <summary>
+    /// The structures of a scheme that a Props class knows: those matched by a property of the class, and below a
+    /// nested class, an element class or a dictionary value class, those matched by its properties, the walk of
+    /// <c>SyncStructuresRecursively</c>. A scheme read from the database can hold more: the fields a newer build of
+    /// the class added. A save of this class writes and deletes only the values of the structures returned here.
+    /// </summary>
+    internal static HashSet<long> ClassStructureIds(Type propsType, IReadOnlyCollection<IRedbStructure> structures)
+    {
+        var known = new HashSet<long>();
+        var byParent = structures.ToLookup(s => s.IdParent);
+        Walk(propsType, null, []);
+        return known;
+
+        void Walk(Type type, long? parentId, HashSet<Type> visited)
+        {
+            if (!visited.Add(type))
+                return;
+            var children = byParent[parentId].ToList();
+            foreach (var property in type.GetProperties(BindingFlags.Public | BindingFlags.Instance).Where(p => !ShouldIgnoreProperty(p)))
+            {
+                var structure = children.FirstOrDefault(s => s.Name == property.Name);
+                if (structure == null)
+                    continue;
+                known.Add(structure.Id);
+
+                var propertyType = property.PropertyType;
+                var baseType = IsDictionaryType(propertyType)
+                    ? GetDictionaryKeyValueTypes(propertyType).ValueType
+                    : IsArrayType(propertyType) && propertyType != typeof(byte[])
+                        ? GetArrayElementType(propertyType)
+                        : propertyType;
+                if (IsBusinessClass(baseType))
+                    Walk(baseType, structure.Id, visited);
+            }
+            visited.Remove(type);
+        }
+    }
+
     private static bool ShouldIgnoreProperty(PropertyInfo property)
     {
         // Only RedbIgnore affects DB schema. JsonIgnore is for JSON serialization (frontend).

@@ -661,6 +661,127 @@ namespace redb.Core.Providers.Base
             await SaveBatchWithDeleteInsertStrategy(allObjectsToSave, allValuesToSave, cancellationToken);
         }
 
+        // ===== THE STRUCTURES A CLASS KNOWS =====
+
+        /// <summary>
+        /// What a Props class knows of its scheme as read from the database: <see cref="Known"/> the structures its
+        /// properties match; <see cref="UnknownUnderKnown"/> the structures it lacks below one it knows (a field a
+        /// newer build added inside a nested class, an array or a dictionary), with their paths. <see cref="AnyUnknown"/>
+        /// is false on the normal path: the scheme is the class.
+        /// </summary>
+        protected internal sealed record ClassStructures(
+            HashSet<long> Known, IReadOnlyList<(long Id, string Path)> UnknownUnderKnown, bool AnyUnknown);
+
+        // Per scheme instance (the cached scheme is replaced when it changes) and Props type: computed once. Both keys
+        // are weak: a Props type of a collectible AssemblyLoadContext (a module) must not be pinned by this cache.
+        private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<IRedbScheme,
+            System.Runtime.CompilerServices.ConditionalWeakTable<Type, ClassStructures>> ClassStructuresByScheme = new();
+
+        /// <summary>
+        /// The structures the class of <paramref name="obj"/> knows of its scheme, from the cached scheme (no round
+        /// trip). Null when the object has no Props type or the cached scheme is another one: the save then treats the
+        /// class as knowing the whole scheme, as before.
+        /// </summary>
+        protected internal async Task<ClassStructures?> ClassStructuresOfAsync(IRedbObject obj, CancellationToken cancellationToken)
+        {
+            var generic = RedbObjectTypes.GenericOf(obj.GetType());
+            if (generic == null)
+                return null;
+            var propsType = generic.GetGenericArguments()[0];
+            var scheme = await _schemeSync.GetSchemeByTypeAsync(propsType, cancellationToken);
+            if (scheme == null || scheme.Id != obj.SchemeId)
+                return null;
+            return ClassStructuresByScheme.GetValue(scheme, _ => new())
+                .GetValue(propsType, type => Compute(type, scheme.Structures));
+
+            static ClassStructures Compute(Type type, IReadOnlyCollection<IRedbStructure> structures)
+            {
+                var known = SchemeSyncProviderBase.ClassStructureIds(type, structures);
+                if (known.Count == structures.Count)
+                    return new ClassStructures(known, [], false);
+                var byId = structures.ToDictionary(s => s.Id);
+                string PathOf(IRedbStructure s) => s.IdParent is { } p && byId.TryGetValue(p, out var parent) ? PathOf(parent) + "." + s.Name : s.Name;
+                bool UnderKnown(IRedbStructure s)
+                {
+                    for (var p = s.IdParent; p is { } id && byId.TryGetValue(id, out var parent); p = parent.IdParent)
+                        if (known.Contains(id))
+                            return true;
+                    return false;
+                }
+                var underKnown = structures.Where(s => !known.Contains(s.Id) && UnderKnown(s))
+                    .Select(s => (s.Id, PathOf(s))).OrderBy(x => x.Item2, StringComparer.Ordinal).ToList();
+                return new ClassStructures(known, underKnown, true);
+            }
+        }
+
+        /// <summary>
+        /// Refuses the save when the stored objects have values under a structure the class knows that the class
+        /// does not know: replacing that nested class or collection would delete them. One query, run only when the
+        /// scheme in the database has such structures (an older class next to a newer build).
+        /// </summary>
+        protected internal async Task EnsureNothingUnknownUnderKnownAsync(
+            ClassStructures classStructures, IRedbObject sample, IReadOnlyCollection<long> objectIds, CancellationToken cancellationToken)
+        {
+            if (classStructures.UnknownUnderKnown.Count == 0 || objectIds.Count == 0)
+                return;
+            var present = new HashSet<long>();
+            foreach (var (structureId, _) in classStructures.UnknownUnderKnown)
+                foreach (var chunk in objectIds.Chunk(1000))
+                {
+                    var count = await _context.ExecuteScalarAsync<long?>(
+                        $"SELECT COUNT(*) FROM _values WHERE _id_structure = {structureId} AND _id_object IN ({string.Join(",", chunk)})",
+                        System.Array.Empty<object>(), cancellationToken);
+                    if (count > 0)
+                    {
+                        present.Add(structureId);
+                        break;
+                    }
+                }
+            if (present.Count == 0)
+                return;
+            var scheme = await _schemeSync.GetSchemeByIdAsync(sample.SchemeId, cancellationToken);
+            var propsType = RedbObjectTypes.GenericOf(sample.GetType())!.GetGenericArguments()[0];
+            throw new Exceptions.RedbPropsClassOlderException(
+                scheme?.Name ?? sample.SchemeId.ToString(System.Globalization.CultureInfo.InvariantCulture), propsType,
+                classStructures.UnknownUnderKnown.Where(u => present.Contains(u.Id)).Select(u => u.Path).ToList());
+        }
+
+        /// <summary>
+        /// DeleteInsert's delete of the old values: all values of the objects whose class knows its whole scheme (the
+        /// normal path, unchanged); for a class that knows less, only the values of the structures it knows, after the
+        /// refusal check above. A newer build's top-level field is kept.
+        /// </summary>
+        private async Task DeleteValuesTheClassKnowsAsync(List<IRedbObject> existingObjects, CancellationToken cancellationToken)
+        {
+            var whole = new List<long>();
+            var partial = new List<(ClassStructures Classes, List<long> Ids)>();
+            foreach (var group in existingObjects.GroupBy(o => (o.SchemeId, Type: o.GetType())))
+            {
+                var classStructures = await ClassStructuresOfAsync(group.First(), cancellationToken);
+                var ids = group.Select(o => o.Id).Distinct().ToList();
+                if (classStructures is not { AnyUnknown: true })
+                {
+                    whole.AddRange(ids);
+                    continue;
+                }
+                await EnsureNothingUnknownUnderKnownAsync(classStructures, group.First(), ids, cancellationToken);
+                partial.Add((classStructures, ids));
+            }
+
+            if (whole.Count > 0)
+                await _context.Bulk.BulkDeleteValuesByObjectIdsAsync(whole, cancellationToken);
+            foreach (var (classes, ids) in partial)
+            {
+                if (classes.Known.Count == 0)
+                    continue;
+                var structureIds = string.Join(",", classes.Known);
+                foreach (var chunk in ids.Chunk(1000))
+                    await _context.ExecuteAsync(
+                        $"DELETE FROM _values WHERE _id_object IN ({string.Join(",", chunk)}) AND _id_structure IN ({structureIds})",
+                        System.Array.Empty<object>(), cancellationToken);
+            }
+        }
+
         // ===== DELETEINSERT STRATEGY =====
 
         /// <summary>
@@ -675,10 +796,12 @@ namespace redb.Core.Providers.Base
             var existingIdsSet = await SelectExistingAndTakeCreateDatesAsync(allObjectsToSave, cancellationToken);
             var existingIdsInDb = existingIdsSet.ToList();
 
-            // Step 2: Delete all old values
+            // Step 2: Delete the old values of the structures each object's class knows. A field a newer build of the
+            // class added is kept; one under a nested class or collection the class knows refuses the save.
             if (existingIdsInDb.Any())
             {
-                await _context.Bulk.BulkDeleteValuesByObjectIdsAsync(existingIdsInDb, cancellationToken);
+                await DeleteValuesTheClassKnowsAsync(
+                    allObjectsToSave.Where(o => existingIdsSet.Contains(o.Id)).ToList(), cancellationToken);
             }
 
             // Step 3: Separation and BulkInsert of new objects

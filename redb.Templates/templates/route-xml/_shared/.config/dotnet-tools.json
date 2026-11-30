@@ -3,7 +3,7 @@
   "isRoot": true,
   "tools": {
     "redb.route.xml.codegen": {
-      "version": "4.7.7",
+      "version": "4.7.8",
       "commands": [
         "redb-route-xml"
       ],

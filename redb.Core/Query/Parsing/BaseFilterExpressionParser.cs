@@ -1609,9 +1609,11 @@ public abstract class BaseFilterExpressionParser : IFilterExpressionParser
                     dictionaryPath = "Dict";
                 }
                 
+                // The key as it is stored, as for an entry read without a field (ExtractDictionaryIndexerProperty): a
+                // tuple, a bool, a DateTime or a double written by ToString() found no entry.
                 var keyValue = EvaluateExpression(methodCall.Arguments[0]);
-                var keyString = keyValue?.ToString() ?? "";
-                
+                var keyString = RedbKeySerializer.SerializeObject(keyValue!, methodCall.Arguments[0].Type);
+
                 pathParts.Add($"{dictionaryPath}[{keyString}]");
                 break;
             }

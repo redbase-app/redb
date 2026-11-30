@@ -75,6 +75,9 @@ public abstract class FilterFieldPathTestsBase
         yield return ["nullable-value", (Expression<Func<FieldPathProps, bool>>)(p => p.Main!.Score!.Value == 4), true];
         yield return ["nullable-has-value", (Expression<Func<FieldPathProps, bool>>)(p => p.Main!.Score.HasValue), true];
         yield return ["string-length", (Expression<Func<FieldPathProps, bool>>)(p => p.Name.Length == 3), true];
+        // A field of a dictionary entry without a value (the entry's Score is null).
+        yield return ["dictionary-entry-field-null", (Expression<Func<FieldPathProps, bool>>)(p => p.ByKey!["k"].Score == null), true];
+        yield return ["dictionary-entry-field-not-null", (Expression<Func<FieldPathProps, bool>>)(p => p.ByKey!["k"].Score != null), false];
         yield return ["array-length", (Expression<Func<FieldPathProps, bool>>)(p => p.Items!.Length == 1), true];
         yield return ["list-count", (Expression<Func<FieldPathProps, bool>>)(p => p.Parts!.Count == 1), true];
         yield return ["dictionary-entry", (Expression<Func<FieldPathProps, bool>>)(p => p.ByKey!["k"].Name == "entry"), true];

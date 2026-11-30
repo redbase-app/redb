@@ -25,6 +25,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 Pending changes live in `changelog/unreleased/` until the release; `pwsh scripts/changelog.ps1 -Preview` shows them.
 
+## [4.7.8] — 2026-11-30
+
+### Fixed
+
+- **A filter on a field of a dictionary entry finds the entry for every key type.** With a tuple or `DateTime` key
+  (`ByQuarter[quarter].Name == v`, `ByDay[day].Rank > 3`), and with a `double` key such as 0.1, the filter returned no
+  objects; with a `bool` key it returned none on PostgreSQL and SQLite. Text and integer keys were not affected. Packages: `redb.Core`.
+- **A save from a process with an older Props class no longer deletes the fields a newer build added.** During a rolling
+  upgrade, a node still on the old class lost the values of the new fields of every object it saved, without a word. A new
+  field at the top level of the class is now kept. A new field under a nested class, an array or a dictionary cannot be
+  kept when the save replaces that part: such a save now throws `RedbPropsClassOlderException` naming the fields and
+  writes nothing, where it used to lose the values silently. An old node can meet this exception during a rolling upgrade:
+  upgrade it, or do not save those objects from it until it is upgraded. Packages: `redb.Core`, `redb.Core.Pro`.
+- **`== null` on a field of a dictionary entry finds the objects without a value.** When such a field was the only Props
+  condition (`WhereRedb(o => o.Id == id).Where(e => e.OfficeLocations!["HQ"].City == null)`), the objects without the
+  entry were missed on SQLite and, with `EnablePvtPrefilter` set to `false`, on PostgreSQL; SQL Server with the setting
+  off missed the entries without the field as well. Packages: `redb.Postgres.Pro`, `redb.MSSql.Pro`, `redb.SQLite.Pro`.
+
 ## [4.7.7] — 2026-11-28
 
 ### Changed
