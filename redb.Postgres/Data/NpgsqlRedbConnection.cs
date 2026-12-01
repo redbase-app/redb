@@ -313,7 +313,7 @@ namespace redb.Postgres.Data
         /// <paramref name="then"/>, which takes no parameters, to <typeparamref name="T2"/>. The first statement is sent as
         /// it is, so its plan and its rows are those of a query of its own (a list page and the scheme hash it is read by).
         /// </summary>
-        public Task<(List<T1> First, List<T2> Second)> QueryThenAsync<T1, T2>(
+        internal Task<(List<T1> First, List<T2> Second)> QueryThenAsync<T1, T2>(
             string sql, object[] parameters, string then, CancellationToken cancellationToken)
             where T1 : new() where T2 : new()
             // One command, one span, as the context gives every query (RedbContextBase).
@@ -975,7 +975,7 @@ namespace redb.Postgres.Data
         /// Outside an explicit transaction PostgreSQL runs the batch as one implicit transaction, so a transaction-local
         /// setting made by <paramref name="before"/> ends with the batch, also when <paramref name="sql"/> fails.
         /// </summary>
-        public async Task<string?> ExecuteJsonBetweenAsync(string before, string sql, object[] parameters, string after,
+        internal async Task<string?> ExecuteJsonBetweenAsync(string before, string sql, object[] parameters, string after,
             CancellationToken cancellationToken)
         {
             using var _guard = EnterCommand();

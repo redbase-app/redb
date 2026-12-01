@@ -4,7 +4,7 @@
 
     Central management is on for every project that reaches this file, except the folders listed in
     RedbCentralExcludedDirs directly under the folder of this file: redbase-app/ (public mirrors, they carry their own
-    copy), TGChatLmm/ (not ours), probe-serena/ and tmp/ (not part of the build). A project of an excluded folder keeps
+    copy), TGChatLmm/ (not ours) and tmp/ (not part of the build). A project of an excluded folder keeps
     the versions in its own csproj. A module with a Directory.Packages.props of its own (redb.Identity, and redb.Route
     and redb.Tsak when they get one) never reaches this file. A project that sets ManagePackageVersionsCentrally itself
     keeps its own value (the templates set false). Copied by a mirror script to the root of a mirror, the file works
@@ -16,7 +16,7 @@
   -->
 
   <PropertyGroup>
-    <RedbCentralExcludedDirs>redbase-app;TGChatLmm;probe-serena;tmp</RedbCentralExcludedDirs>
+    <RedbCentralExcludedDirs>redbase-app;TGChatLmm;tmp</RedbCentralExcludedDirs>
     <!-- First folder of the project path below the folder of this file. -->
     <_RedbCentralRoot>$([MSBuild]::EnsureTrailingSlash('$(MSBuildThisFileDirectory)'))</_RedbCentralRoot>
     <_RedbProjectRel>$([MSBuild]::MakeRelative('$(_RedbCentralRoot)', '$(MSBuildProjectDirectory)').Replace('/', '\'))</_RedbProjectRel>
@@ -24,7 +24,7 @@
     <!-- Version of the redb packages for the projects that take them from NuGet (the UI projects): the last version
          published on nuget.org, not $(Version), so these projects restore while develop carries an unpublished
          version. The release agent raises it right after the packages of a release are published. -->
-    <RedbPackageVersion>4.6.2</RedbPackageVersion>
+    <RedbPackageVersion>4.8.0</RedbPackageVersion>
   </PropertyGroup>
 
   <PropertyGroup Condition="'$(ManagePackageVersionsCentrally)' == ''
@@ -36,19 +36,19 @@
   <ItemGroup>
     <PackageVersion Include="Npgsql" Version="10.0.3" />
     <PackageVersion Include="Microsoft.Data.SqlClient" Version="7.1.1" />
-    <PackageVersion Include="Microsoft.Data.Sqlite" Version="10.0.13" />
+    <PackageVersion Include="Microsoft.Data.Sqlite" Version="10.0.15" />
     <!--
       The native SQLite library, pinned directly: Microsoft.Data.Sqlite pulls it transitively through
       SQLitePCLRaw.bundle_e_sqlite3, and the old transitive line was vulnerable (GHSA-2m69-gcr7-jv3q, NU1903).
       The 3.x numbering follows the SQLite version. Do not remove the pin.
     -->
     <PackageVersion Include="SQLitePCLRaw.lib.e_sqlite3" Version="3.53.3" />
-    <PackageVersion Include="Microsoft.EntityFrameworkCore" Version="10.0.13" />
-    <PackageVersion Include="Microsoft.EntityFrameworkCore.Relational" Version="10.0.13" />
-    <PackageVersion Include="Microsoft.EntityFrameworkCore.SqlServer" Version="10.0.13" />
-    <PackageVersion Include="Microsoft.EntityFrameworkCore.Sqlite" Version="10.0.13" />
+    <PackageVersion Include="Microsoft.EntityFrameworkCore" Version="10.0.15" />
+    <PackageVersion Include="Microsoft.EntityFrameworkCore.Relational" Version="10.0.15" />
+    <PackageVersion Include="Microsoft.EntityFrameworkCore.SqlServer" Version="10.0.15" />
+    <PackageVersion Include="Microsoft.EntityFrameworkCore.Sqlite" Version="10.0.15" />
     <PackageVersion Include="Npgsql.EntityFrameworkCore.PostgreSQL" Version="10.0.3" />
-    <PackageVersion Include="Microsoft.EntityFrameworkCore.Design" Version="10.0.13" />
+    <PackageVersion Include="Microsoft.EntityFrameworkCore.Design" Version="10.0.15" />
   </ItemGroup>
 
   <!-- redb packages taken from NuGet instead of a ProjectReference (redb.Lk, redb.Doc.*, redb.PropsEditor). -->
@@ -66,13 +66,15 @@
 
   <!-- UI projects (redb.Lk, redb.Doc.*, redb.PropsEditor). -->
   <ItemGroup>
-    <PackageVersion Include="Microsoft.AspNetCore.Components.Web" Version="10.0.13" />
+    <PackageVersion Include="Microsoft.AspNetCore.Components.Web" Version="10.0.15" />
     <PackageVersion Include="Microsoft.FluentUI.AspNetCore.Components" Version="4.13.2" />
     <PackageVersion Include="Microsoft.FluentUI.AspNetCore.Components.Icons" Version="4.13.2" />
     <PackageVersion Include="Microsoft.VisualStudio.Azure.Containers.Tools.Targets" Version="1.23.0" />
     <PackageVersion Include="Markdig" Version="1.4.1" />
     <PackageVersion Include="YamlDotNet" Version="18.1.0" />
     <PackageVersion Include="Stripe.net" Version="53.0.0" />
+    <!-- MMDB reader for the article statistics of redb.Doc.Web (DB-IP Lite or GeoLite2 country file). -->
+    <PackageVersion Include="MaxMind.Db" Version="5.2.0" />
   </ItemGroup>
 
   <!-- redb.CLI. The same line as the Tsak CLI (redb.Tsak/Directory.Packages.props). -->
@@ -82,19 +84,19 @@
 
   <!-- Microsoft.Extensions: one patch for every package of the family. -->
   <ItemGroup>
-    <PackageVersion Include="Microsoft.Extensions.Caching.Memory" Version="10.0.13" />
-    <PackageVersion Include="Microsoft.Extensions.Configuration" Version="10.0.13" />
-    <PackageVersion Include="Microsoft.Extensions.Configuration.Abstractions" Version="10.0.13" />
-    <PackageVersion Include="Microsoft.Extensions.Configuration.Binder" Version="10.0.13" />
-    <PackageVersion Include="Microsoft.Extensions.Configuration.Json" Version="10.0.13" />
-    <PackageVersion Include="Microsoft.Extensions.DependencyInjection" Version="10.0.13" />
-    <PackageVersion Include="Microsoft.Extensions.DependencyInjection.Abstractions" Version="10.0.13" />
-    <PackageVersion Include="Microsoft.Extensions.Diagnostics.HealthChecks" Version="10.0.13" />
-    <PackageVersion Include="Microsoft.Extensions.Hosting.Abstractions" Version="10.0.13" />
-    <PackageVersion Include="Microsoft.Extensions.Logging.Abstractions" Version="10.0.13" />
-    <PackageVersion Include="Microsoft.Extensions.Logging.Console" Version="10.0.13" />
-    <PackageVersion Include="Microsoft.Extensions.Options" Version="10.0.13" />
-    <PackageVersion Include="Microsoft.Extensions.Options.ConfigurationExtensions" Version="10.0.13" />
+    <PackageVersion Include="Microsoft.Extensions.Caching.Memory" Version="10.0.15" />
+    <PackageVersion Include="Microsoft.Extensions.Configuration" Version="10.0.15" />
+    <PackageVersion Include="Microsoft.Extensions.Configuration.Abstractions" Version="10.0.15" />
+    <PackageVersion Include="Microsoft.Extensions.Configuration.Binder" Version="10.0.15" />
+    <PackageVersion Include="Microsoft.Extensions.Configuration.Json" Version="10.0.15" />
+    <PackageVersion Include="Microsoft.Extensions.DependencyInjection" Version="10.0.15" />
+    <PackageVersion Include="Microsoft.Extensions.DependencyInjection.Abstractions" Version="10.0.15" />
+    <PackageVersion Include="Microsoft.Extensions.Diagnostics.HealthChecks" Version="10.0.15" />
+    <PackageVersion Include="Microsoft.Extensions.Hosting.Abstractions" Version="10.0.15" />
+    <PackageVersion Include="Microsoft.Extensions.Logging.Abstractions" Version="10.0.15" />
+    <PackageVersion Include="Microsoft.Extensions.Logging.Console" Version="10.0.15" />
+    <PackageVersion Include="Microsoft.Extensions.Options" Version="10.0.15" />
+    <PackageVersion Include="Microsoft.Extensions.Options.ConfigurationExtensions" Version="10.0.15" />
   </ItemGroup>
 
   <!-- Shared with the other modules: the same versions are written in their own files (E28). -->

@@ -52,6 +52,22 @@ beyond the mapped part is read as before. The page cache is process memory, and 
 its own, so 64 MB times the number of open connections. For a small database, or where memory is tight, keep
 the defaults.
 
+## Planner statistics
+
+SQLite keeps no statistics of its own until `ANALYZE` runs, and without them it may start a query from a large table
+where a small page should drive it. At start-up the provider analyzes a file that has none and holds at least 10 000
+value rows (sampled by `MaintenanceAnalysisLimit`, 1 000 rows per index by default), and runs `PRAGMA optimize` on a
+file that has them, which refreshes only tables that grew a lot. A file filled by a bulk import gets its statistics at
+the next start; `IMaintenanceProvider.AnalyzeAsync` gathers them on demand. `KeepSqlitePlannerStatistics = false`
+turns the start-up step off.
+
+## Several processes on one file
+
+Several processes may open the same database file; SQLite runs their writes one at a time, and redb never hands
+out an object id twice. One case stays with the application: an id it takes itself (`NextObjectIdBatchAsync`)
+inside a transaction that then rolls back may go to another process before it is used, so take such ids again
+after a rollback.
+
 ## Links
 
 - Documentation (EN): [redbase.app](https://redbase.app)

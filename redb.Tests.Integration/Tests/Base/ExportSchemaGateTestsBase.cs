@@ -15,7 +15,7 @@ namespace redb.Tests.Integration.Tests.Base;
 /// refused for an export whatever it serves, since the file would leave out what this build does not know; a newer
 /// target passes for an import only when it says it serves this build. Before, the first statement naming a column the
 /// database lacked failed with a driver error, and a parallel import had already committed its cleaning by then.
-/// "Older" is staged as an older version stated (on SQLite also without the table of its newest step); "newer" as a
+/// "Older" is staged as the previous schema really is (the newest columns dropped) under an older version; "newer" as a
 /// newer version with or without the compatibility statement. Every test runs on scratch databases of its own.
 /// </summary>
 public abstract class ExportSchemaGateTestsBase
@@ -38,7 +38,7 @@ public abstract class ExportSchemaGateTestsBase
     /// <summary>A file the subclass deletes afterwards.</summary>
     protected abstract string NewFile();
 
-    /// <summary>The database stating an older version (on SQLite also without the table of its newest step).</summary>
+    /// <summary>The database as the previous schema left it: its newest columns missing, an older version stated.</summary>
     protected abstract Task StageOlderAsync(string cs);
 
     /// <summary>A newer version stated, serving this build or not.</summary>

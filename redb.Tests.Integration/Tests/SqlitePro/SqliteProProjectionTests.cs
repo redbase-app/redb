@@ -7,4 +7,6 @@ namespace redb.Tests.Integration.Tests.SqlitePro;
 public class SqliteProProjectionTests : ProjectionTestsBase
 {
     public SqliteProProjectionTests(SqliteProFixture fixture) : base(fixture.Redb) { }
+
+    protected override bool ReadsOnlyProjectedRows => true;
 }

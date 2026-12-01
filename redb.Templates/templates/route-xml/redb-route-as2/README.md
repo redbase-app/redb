@@ -11,6 +11,9 @@ A Tsak module that exchanges documents over AS2 (RFC 4130), written in XML marku
 The module is a package (`.tpkg`) that a Tsak worker loads from its `modules/` folder; there is no `Main`
 to run.
 
+The project targets net10.0, the framework of the Tsak worker that loads it:
+a module built for net11.0 does not load in that worker.
+
 ## Layout
 
 | Path | What |

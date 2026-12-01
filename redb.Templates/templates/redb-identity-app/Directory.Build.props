@@ -2,22 +2,25 @@
 
   <!-- Shared settings of every project. -->
   <PropertyGroup>
+    <!-- The module and its contracts load into the Tsak worker of the redb-identity-full image, so they target the
+         worker's runtime, net10.0. The web server runs in its own process and takes the framework chosen at
+         `dotnet new` (RedbIdentityApp.Web.csproj). -->
     <TargetFramework>net10.0</TargetFramework>
+    <WebTargetFramework>net10.0</WebTargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
 
     <!-- One place for the RedBase version. The module runs in the redb-identity-full image of the same
          release (deploy/docker-compose.yml): keep the two in step. -->
-    <RedbVersion>4.7.8</RedbVersion>
+    <RedbVersion>4.8.0</RedbVersion>
     <!-- Versions live in these files: the project is created where no central Directory.Packages.props applies. -->
     <ManagePackageVersionsCentrally>false</ManagePackageVersionsCentrally>
   </PropertyGroup>
 
-  <!-- ASP.NET Core packages follow the target framework: each line is the latest patch of its major. -->
+  <!-- ASP.NET Core packages of the web server follow its framework: each line is the latest patch of its major. -->
   <PropertyGroup>
-    <AspNetCoreVersion Condition="'$(TargetFramework)' == 'net8.0'">8.0.32</AspNetCoreVersion>
-    <AspNetCoreVersion Condition="'$(TargetFramework)' == 'net9.0'">9.0.21</AspNetCoreVersion>
-    <AspNetCoreVersion Condition="'$(AspNetCoreVersion)' == ''">10.0.13</AspNetCoreVersion>
+    <AspNetCoreVersion Condition="'$(WebTargetFramework)' == 'net11.0'">11.0.0</AspNetCoreVersion>
+    <AspNetCoreVersion Condition="'$(AspNetCoreVersion)' == ''">10.0.15</AspNetCoreVersion>
   </PropertyGroup>
 
 </Project>

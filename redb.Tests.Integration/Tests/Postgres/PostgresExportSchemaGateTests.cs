@@ -62,6 +62,8 @@ public class PostgresExportSchemaGateTests : ExportSchemaGateTestsBase, IAsyncLi
     }
 
     protected override Task StageOlderAsync(string cs) => ExecuteAsync(cs, """
+        ALTER TABLE _schemes DROP COLUMN _renamed_from;
+        ALTER TABLE _structures DROP COLUMN _renamed_from;
         CREATE OR REPLACE FUNCTION pvt_module_version() RETURNS text LANGUAGE plpgsql IMMUTABLE AS $$ BEGIN RETURN '0.0.1'; END $$;
         """);
 

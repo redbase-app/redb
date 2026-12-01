@@ -12,8 +12,8 @@ administrators, Identity's user list.
   calls the module with the user's access token.
 
 The web server is optional: `dotnet new redb-identity-app --web false` creates the module alone, for an API
-that other clients call. `--framework net8.0`, `net9.0` or `net10.0` (the default) sets the target framework of
-every project.
+that other clients call. `--framework net10.0` (the default) or `net11.0` sets the target framework of
+the web server. The module and its contracts load into the Tsak worker, so they stay on `net10.0`, the worker's runtime.
 
 ## Run
 

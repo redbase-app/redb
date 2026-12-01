@@ -39,6 +39,6 @@ public sealed class PaymentsRoute : RouteBuilder
                 exchange.In.Headers["total"] = _totals.AddOrUpdate(customer, amount, (_, sum) => sum + amount);
                 exchange.In.Headers["customer"] = customer;
             })
-            .Log("payment of ${header.customer}: total ${header.total} (partition ${header.redbKafka.Partition}, offset ${header.redbKafka.Offset})");
+            .Log("payment of ${header.customer}: total ${header.total} (partition ${header.CamelKafkaPartition}, offset ${header.CamelKafkaOffset})");
     }
 }

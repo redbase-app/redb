@@ -62,8 +62,10 @@ namespace redb.SQLite.Extensions
             services.AddScoped<IPermissionProvider, SqlitePermissionProvider>();
             services.AddScoped<IRedbObjectSerializer, SystemTextJsonRedbSerializer>();
             
+            // The user configuration service takes its statements from the dialect
+            services.AddSingleton<Core.Query.ISqlDialect, Sql.SqliteDialect>();
             // Register user configuration service
-            services.AddScoped<Core.Configuration.IUserConfigurationService, Configuration.UserConfigurationService>();
+            services.AddScoped<Core.Configuration.IUserConfigurationService, Core.Configuration.UserConfigurationService>();
             
             services.AddScoped<IRedbService, RedbService>();
             
@@ -116,8 +118,10 @@ namespace redb.SQLite.Extensions
             services.AddScoped<IPermissionProvider, SqlitePermissionProvider>();
             services.AddScoped<IRedbObjectSerializer, SystemTextJsonRedbSerializer>();
             
+            // The user configuration service takes its statements from the dialect
+            services.AddSingleton<Core.Query.ISqlDialect, Sql.SqliteDialect>();
             // Register user configuration service
-            services.AddScoped<Core.Configuration.IUserConfigurationService, Configuration.UserConfigurationService>();
+            services.AddScoped<Core.Configuration.IUserConfigurationService, Core.Configuration.UserConfigurationService>();
             
             services.AddScoped<IRedbService, RedbService>();
             

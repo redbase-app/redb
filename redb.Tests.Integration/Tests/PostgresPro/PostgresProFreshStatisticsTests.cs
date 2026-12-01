@@ -8,6 +8,7 @@ using redb.Core.Pro.Extensions;
 using redb.Core.Query;
 using redb.Core.Query.Aggregation;
 using redb.Postgres.Pro.Extensions;
+using redb.Tests.Integration.Fixtures;
 using redb.Tests.Integration.Helpers;
 using redb.Tests.Integration.Models;
 
@@ -20,22 +21,24 @@ namespace redb.Tests.Integration.Tests.PostgresPro;
 /// minutes on 600 objects (a test of the equivalence suite ran ten minutes). Each test owns its database, so the
 /// state of the statistics is its own, and autovacuum is off on both tables so nothing analyzes them meanwhile.
 /// </summary>
-public class PostgresProFreshStatisticsTests : IAsyncLifetime
+public class PostgresProFreshStatisticsTests : IClassFixture<SchemaUpgradeCleanup>
 {
     private static readonly string AdminBase =
         new ConfigurationBuilder().AddJsonFile("appsettings.json").Build().GetConnectionString("Postgres")!;
 
-    // xUnit makes an instance per test: each owns its database and drops it when the test ends, passed or failed.
-    private readonly string _suffix = Guid.NewGuid().ToString("N")[..8];
-    private string? _database;
+    private readonly SchemaUpgradeCleanup _cleanup;
+    private static readonly string[] Tags = ["q", "s", "k"];
 
-    public Task InitializeAsync() => Task.CompletedTask;
-
-    public async Task DisposeAsync()
+    public PostgresProFreshStatisticsTests(SchemaUpgradeCleanup cleanup)
     {
-        if (_database == null) return;
-        NpgsqlConnection.ClearAllPools();
-        await AdminAsync("postgres", $"DROP DATABASE IF EXISTS \"{_database}\" WITH (FORCE)");
+        _cleanup = cleanup;
+        cleanup.Register(async () =>
+        {
+            NpgsqlConnection.ClearAllPools();
+            // By name: xUnit makes an instance per test, and the cleanup keeps the removal of the first one only.
+            foreach (var tag in Tags)
+                await AdminAsync("postgres", $"DROP DATABASE IF EXISTS \"{DatabaseName(tag)}\" WITH (FORCE)");
+        });
     }
 
     /// <summary>
@@ -87,10 +90,61 @@ public class PostgresProFreshStatisticsTests : IAsyncLifetime
         (await ReltuplesAsync(database)).Should().BeGreaterThan(0, "start-up analyzed the tables");
     }
 
+    /// <summary>
+    /// A lookup by object id reads its rows by the primary key, which needs no statistics: while a query by a Props field
+    /// still runs with nested loops off, the same service's lookups by id (one id, an id list, an id with another
+    /// condition) send neither the statistics check nor the switch.
+    /// </summary>
+    [Fact]
+    public async Task NoStatistics_LookupById_SendsNoGuard()
+    {
+        var (redb, database, _) = await CreateSeededAsync("k");
+        (await ReltuplesAsync(database)).Should().BeLessThanOrEqualTo(0, "the test is about tables without statistics");
+        var ids = (await redb.Query<EmployeeProps>().Take(3).ToListAsync()).Select(o => o.Id).ToArray();
+
+        var byField = await GuardStatementsAsync(() => redb.Query<EmployeeProps>().Where(e => e.Age >= 30).Take(5).ToListAsync());
+        byField.Should().BeGreaterThan(0, "a query by a Props field is still guarded while statistics are missing");
+
+        var one = ids[0];
+        (await GuardStatementsAsync(() => redb.Query<EmployeeProps>().WhereRedb(o => o.Id == one).ToListAsync())).Should().Be(0);
+        (await GuardStatementsAsync(() => redb.Query<EmployeeProps>().WhereRedb(o => ids.Contains(o.Id)).ToListAsync())).Should().Be(0);
+        (await GuardStatementsAsync(() => redb.Query<EmployeeProps>().WhereRedb(o => o.Id == one).Where(e => e.Age >= 0).CountAsync()))
+            .Should().Be(0);
+        (await redb.Query<EmployeeProps>().WhereRedb(o => ids.Contains(o.Id)).ToListAsync()).Select(o => o.Id).Should().BeEquivalentTo(ids);
+    }
+
+    /// <summary>The statements of <paramref name="call"/> that check the statistics or set enable_nestloop.</summary>
+    private static async Task<int> GuardStatementsAsync<T>(Func<Task<T>> call)
+    {
+        var texts = new List<string>();
+        var probe = new System.Diagnostics.ActivitySource("redb.Tests.FreshStatisticsGuard");
+        using var listener = new System.Diagnostics.ActivityListener
+        {
+            ShouldListenTo = s => s.Name.StartsWith("Npgsql", StringComparison.Ordinal) || s.Name == probe.Name,
+            Sample = (ref System.Diagnostics.ActivityCreationOptions<System.Diagnostics.ActivityContext> _) =>
+                System.Diagnostics.ActivitySamplingResult.AllDataAndRecorded,
+            ActivityStopped = a =>
+            {
+                var text = (a.GetTagItem("db.query.text") ?? a.GetTagItem("db.statement"))?.ToString();
+                if (a.Source.Name.StartsWith("Npgsql", StringComparison.Ordinal) && text != null)
+                    lock (texts) texts.Add(a.TraceId + "|" + text);
+            },
+        };
+        System.Diagnostics.ActivitySource.AddActivityListener(listener);
+        System.Diagnostics.ActivityTraceId trace;
+        using (var parent = probe.StartActivity("guard")!)
+        {
+            trace = parent.TraceId;
+            await call();
+        }
+        lock (texts)
+            return texts.Count(t => t.StartsWith(trace + "|", StringComparison.Ordinal)
+                                    && (t.Contains("reltuples", StringComparison.Ordinal) || t.Contains("enable_nestloop", StringComparison.Ordinal)));
+    }
+
     private async Task<(IRedbService Redb, string Database, ServiceProvider Provider)> CreateSeededAsync(string tag)
     {
-        var database = $"redb_freshstats_{tag}_{_suffix}";
-        _database = database;
+        var database = DatabaseName(tag);
         await AdminAsync("postgres", $"DROP DATABASE IF EXISTS \"{database}\" WITH (FORCE)");
         await AdminAsync("postgres", $"CREATE DATABASE \"{database}\"");
 
@@ -102,6 +156,8 @@ public class PostgresProFreshStatisticsTests : IAsyncLifetime
         await TestDataFactory.SeedEmployees(redb, 600);
         return (redb, database, provider);
     }
+
+    private string DatabaseName(string tag) => $"redb_freshstats_{tag}_{_cleanup.Suffix}";
 
     private static ServiceProvider BuildServices(string database)
     {

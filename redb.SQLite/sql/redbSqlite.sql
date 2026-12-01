@@ -107,6 +107,8 @@ CREATE TABLE _schemes(
     _name_space     TEXT    NULL,
     _structure_hash BLOB    NULL,    -- 16 bytes, RFC 4122 order (SqliteHash); pre-V4 TEXT is converted on open
     _tags           TEXT    NULL,    -- V4: free-form marker for future / custom extensions (450 chars, enforced in C#; sync never wipes it)
+    _renamed_from   TEXT    NULL,    -- previous names, oldest first, as a JSON array (RedbRename / RedbScheme.RenamedFrom); NULL = never renamed
+    _version        INTEGER NULL,    -- version of the Props class last synchronised (RedbScheme.Version); NULL = 0; never lowered
     _type           INTEGER NOT NULL DEFAULT -9223372036854775675, -- Class (default), Array, Dictionary, JsonDocument, XDocument
     CONSTRAINT IX__schemes UNIQUE (_name),
     CONSTRAINT FK__schemes__schemes FOREIGN KEY (_id_parent) REFERENCES _schemes (_id),
@@ -244,6 +246,7 @@ CREATE TABLE _structures(
     _unique_scope    INTEGER NULL,  -- S3: element-key scope of a collection key (NULL = default; 1 = Scheme elements; 2 = Collection elements)
     _lazy            INTEGER NULL,  -- V4 (LAZY Л2): lazy reference marker (virtual)
     _tags            TEXT    NULL,  -- V4: free-form marker for future / custom extensions (sync never wipes it)
+    _renamed_from    TEXT    NULL,  -- previous names, oldest first, as a JSON array (RedbRename); NULL = never renamed
     _default_value   BLOB    NULL,
     _default_editor  TEXT    NULL,
     CONSTRAINT IX__structures UNIQUE (_id_scheme, _name, _id_parent),
@@ -460,7 +463,8 @@ CREATE INDEX IF NOT EXISTS "IX__values__structures"  ON _values (_id_structure);
 CREATE INDEX IF NOT EXISTS "IX__values__ListItem_not_null" ON _values (_ListItem) WHERE _ListItem IS NOT NULL;
 CREATE INDEX IF NOT EXISTS "IX__values__Object_not_null"   ON _values (_Object)   WHERE _Object IS NOT NULL;
 
-CREATE INDEX IF NOT EXISTS "IX__values__array_parent_id"    ON _values (_array_parent_id);
+-- REMOVED (schema step 17): "IX__values__array_parent_id" (_array_parent_id), the leading column of the index below,
+-- which serves its lookups and the cascade of FK__values__array_parent.
 CREATE INDEX IF NOT EXISTS "IX__values__array_parent_index" ON _values (_array_parent_id, _array_index);
 CREATE INDEX IF NOT EXISTS "IX__values__array_key"          ON _values (_id_structure, _array_index) WHERE _array_index IS NOT NULL;
 -- V4: uniqueness of [RedbUnique] fields. Covers keyed rows at ANY position (root and S2 nested

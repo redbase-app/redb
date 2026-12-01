@@ -1,10 +1,12 @@
-using redb.Tests.Integration.Fixtures;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using redb.Core;
 using redb.Core.Data;
 using redb.Core.Exceptions;
 using redb.Core.Extensions;
+using redb.Core.Models.Entities;
+using redb.Tests.Integration.Fixtures;
+using redb.Tests.Integration.Models;
 
 namespace redb.Tests.Integration.Tests.Base;
 
@@ -24,13 +26,29 @@ namespace redb.Tests.Integration.Tests.Base;
 ///
 /// <para>
 /// No shared fixture can model this — the shared test database is upgraded by the first fixture that
-/// touches it. Each provider subclass therefore owns a database of its own (<c>redb_upgrade</c>),
-/// created from the schema script, and a restricted login of its own. The database is kept between
-/// runs; the tests reset its module version themselves.
+/// touches it. Each provider subclass therefore owns a database of its own (<c>redb_upgrade_&lt;run&gt;</c>),
+/// created from the schema script, and a restricted login of its own, both named with the suffix of the run
+/// (<see cref="RunSuffix"/>). They live for the class and are dropped by their exact names after it; the tests reset
+/// the module version themselves.
 /// </para>
 /// </summary>
-public abstract class SchemaUpgradeTestsBase : IAsyncLifetime
+public abstract class SchemaUpgradeTestsBase : IAsyncLifetime, IClassFixture<SchemaUpgradeCleanup>
 {
+    protected SchemaUpgradeTestsBase(SchemaUpgradeCleanup cleanup)
+    {
+        RunSuffix = cleanup.Suffix;
+        cleanup.Register(DropOwnedServerObjectsAsync);
+    }
+
+    /// <summary>The suffix of this run in the names of the class's databases and login or role.</summary>
+    protected string RunSuffix { get; }
+
+    /// <summary>
+    /// Drops the databases and the login or role this class owns on the test server. Runs once, after the last test of
+    /// the class, also when tests failed: the suites run on shared servers.
+    /// </summary>
+    protected abstract Task DropOwnedServerObjectsAsync();
+
     /// <summary>Connection string of an owner/admin login to the upgrade database.</summary>
     protected abstract string OwnerConnectionString { get; }
 
@@ -193,6 +211,83 @@ public abstract class SchemaUpgradeTestsBase : IAsyncLifetime
         await using var sp = Build(RestrictedConnectionString, autoApply: true, cacheDomain: $"restricted-{Guid.NewGuid():N}");
         await sp.GetRequiredService<IRedbService>().InitializeAsync(ensureCreated: true);
     }
+
+    [Fact]
+    public async Task RestrictedRole_DeployedDatabase_SavesLoadsUpdatesAndDeletes()
+    {
+        // The application of a DBA-deployed database: it may read, write and execute, and nothing else. It starts with
+        // schema changes turned off and does its whole data work: a new scheme, new objects (one and a list, flat and
+        // under a parent), a load, a query, an update, a delete. No grant beyond the ones of GrantRestrictedAsync.
+        await using var sp = Build(RestrictedConnectionString, autoApply: false, cacheDomain: $"restricted-data-{Guid.NewGuid():N}");
+        var redb = sp.GetRequiredService<IRedbService>();
+        await redb.InitializeAsync(ensureCreated: true);
+        await redb.SyncSchemeAsync<SimpleProps>();
+        var tag = "restricted-" + Guid.NewGuid().ToString("N")[..8];
+
+        var root = new TreeRedbObject<SimpleProps> { name = tag, Props = new SimpleProps { Title = tag, Count = 1 } };
+        root.id = await redb.SaveAsync(root);
+        var childId = await redb.CreateChildAsync(
+            new TreeRedbObject<SimpleProps> { name = tag + "-child", Props = new SimpleProps { Title = tag, Count = 2 } }, root);
+        var listIds = await redb.SaveAsync(Enumerable.Range(3, 3)
+            .Select(i => new RedbObject<SimpleProps> { name = $"{tag}-{i}", Props = new SimpleProps { Title = tag, Count = i } })
+            .ToList());
+
+        (await redb.Query<SimpleProps>().Where(p => p.Title == tag).CountAsync()).Should().Be(5);
+
+        var loaded = (await redb.LoadAsync<SimpleProps>(childId))!;
+        loaded.Props.Count.Should().Be(2);
+        loaded.Props.Count = 20;
+        await redb.SaveAsync(loaded);
+        (await redb.LoadAsync<SimpleProps>(childId))!.Props.Count.Should().Be(20);
+
+        (await redb.DeleteAsync(listIds)).Should().Be(3);
+        (await redb.Query<SimpleProps>().Where(p => p.Title == tag).CountAsync()).Should().Be(2);
+    }
+
+    [Fact]
+    public async Task Save_WithAReferenceToAMissingObject_IsRefusedByTheDatabase()
+    {
+        // The database keeps the references whole on every provider: an id that names no object is refused by the
+        // foreign key, and nothing of the save stays behind. A bulk load that skipped the keys stored such a row on
+        // SQL Server and gave the reference back as null.
+        await using var sp = Build(OwnerConnectionString, autoApply: true, cacheDomain: $"dangling-ref-{Guid.NewGuid():N}");
+        var redb = sp.GetRequiredService<IRedbService>();
+        await redb.InitializeAsync(ensureCreated: true);
+        await redb.SyncSchemeAsync<LazyNodeProps>();
+        var name = "dangling-ref-" + Guid.NewGuid().ToString("N")[..8];
+
+        var act = () => redb.SaveAsync(new RedbObject<LazyNodeProps>
+        {
+            name = name,
+            Props = new LazyNodeProps { Label = "a", Next = new RedbObject<LazyNodeProps> { id = MissingObjectId } }
+        });
+
+        (await act.Should().ThrowAsync<Exception>()).Which.ToString().Should().ContainEquivalentOf("foreign key");
+        (await redb.Query<LazyNodeProps>().WhereRedb(o => o.Name == name).CountAsync()).Should().Be(0, "the refused save leaves no object");
+    }
+
+    [Fact]
+    public async Task Save_UnderAMissingParent_IsRefusedByTheDatabase()
+    {
+        await using var sp = Build(OwnerConnectionString, autoApply: true, cacheDomain: $"dangling-parent-{Guid.NewGuid():N}");
+        var redb = sp.GetRequiredService<IRedbService>();
+        await redb.InitializeAsync(ensureCreated: true);
+        await redb.SyncSchemeAsync<SimpleProps>();
+        var name = "dangling-parent-" + Guid.NewGuid().ToString("N")[..8];
+
+        var act = () => redb.SaveAsync(new RedbObject<SimpleProps>
+        {
+            name = name,
+            parent_id = MissingObjectId,
+            Props = new SimpleProps { Title = name, Count = 1 }
+        });
+
+        (await act.Should().ThrowAsync<Exception>()).Which.ToString().Should().ContainEquivalentOf("foreign key");
+        (await redb.Query<SimpleProps>().WhereRedb(o => o.Name == name).CountAsync()).Should().Be(0, "the refused save leaves no object");
+    }
+
+    /// <summary>An id no object of a test database has.</summary>
+    private const long MissingObjectId = 987_654_321_987;
 
     [Fact]
     public async Task Scheme_NodesSyncingItTogether_AllSucceed()

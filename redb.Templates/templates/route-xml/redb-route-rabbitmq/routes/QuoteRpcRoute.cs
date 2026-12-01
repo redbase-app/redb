@@ -31,8 +31,8 @@ public sealed class QuoteRpcRoute : RouteBuilder
             .Log("quote received: ${body}");
 
         // Server: a request on cs-quotes carries a reply address, so the connector sends the body this route ends
-        // with back to the client. No retries and no handled error here: a failed request is not delivered again,
-        // the client sees its timeout instead.
+        // with back to the client. No handled error here: a failed request is tried again by the consumer (5 attempts,
+        // 1 s apart) and then rejected, and the client sees its timeout instead.
         From("rabbitmq://cs-quotes?connectionFactory=rabbit&declare=true")
             .RouteId("cs-modulectx-quote-server")
             .Description("Answers a price quote request")

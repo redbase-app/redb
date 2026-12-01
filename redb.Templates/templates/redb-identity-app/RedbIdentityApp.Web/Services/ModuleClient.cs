@@ -16,13 +16,31 @@ namespace RedbIdentityApp.Web.Services;
 ///   <item>403: the user lacks the right (<see cref="ModuleException.Forbidden"/>);</item>
 ///   <item>503: Identity is down (<see cref="IdentityUnavailableException"/>).</item>
 /// </list>
+/// The user is taken from the circuit's authentication state, which the client follows through
+/// <see cref="AuthenticationStateProvider.AuthenticationStateChanged"/> from its creation until the circuit's scope
+/// disposes it, so a call never goes out with a state that has changed since.
 /// </summary>
-public sealed class ModuleClient(
-    HttpClient http,
-    AuthenticationStateProvider authentication,
-    AccessTokens tokens,
-    UserTokenStore store)
+public sealed class ModuleClient : IDisposable
 {
+    private readonly HttpClient http;
+    private readonly AuthenticationStateProvider authentication;
+    private readonly AccessTokens tokens;
+    private readonly UserTokenStore store;
+    private Task<AuthenticationState>? state;
+
+    public ModuleClient(HttpClient http, AuthenticationStateProvider authentication, AccessTokens tokens, UserTokenStore store)
+    {
+        this.http = http;
+        this.authentication = authentication;
+        this.tokens = tokens;
+        this.store = store;
+        authentication.AuthenticationStateChanged += OnAuthenticationStateChanged;
+    }
+
+    public void Dispose() => authentication.AuthenticationStateChanged -= OnAuthenticationStateChanged;
+
+    private void OnAuthenticationStateChanged(Task<AuthenticationState> changed) => state = changed;
+
     public Task<MeDto> MeAsync() => SendAsync<MeDto>(HttpMethod.Get, "api/me", null);
 
     public Task<List<NoteDto>> NotesAsync() => SendAsync<List<NoteDto>>(HttpMethod.Get, "api/notes", null);
@@ -35,7 +53,7 @@ public sealed class ModuleClient(
 
     private async Task<T> SendAsync<T>(HttpMethod method, string uri, object? body)
     {
-        var sessionKey = (await authentication.GetAuthenticationStateAsync()).User.FindFirst(UserTokenStore.SessionClaim)?.Value
+        var sessionKey = (await (state ??= authentication.GetAuthenticationStateAsync())).User.FindFirst(UserTokenStore.SessionClaim)?.Value
             ?? throw new SessionEndedException();
         var accessToken = await tokens.GetAsync(sessionKey, CancellationToken.None);
 

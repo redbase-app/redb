@@ -1,3 +1,4 @@
+#pragma warning disable CS0618 // implements or uses the deprecated object permissions and roles (RedbDeprecation)
 using redb.Core.Providers;
 using redb.Core.Data;
 using redb.Core.Utils;
@@ -1609,7 +1610,7 @@ namespace redb.Core.Providers.Base
         /// <summary>
         /// AUTOSAVE: Processes nested RedbObjects, saving them recursively
         /// </summary>
-        private async Task<object?> ProcessNestedObjectsAsync(object rawValue, string dbType, bool isArray, long parentObjectId = 0)
+        private async Task<object?> ProcessNestedObjectsAsync(object rawValue, string dbType, bool isArray)
         {
             if (rawValue == null) return null;
 
@@ -1625,13 +1626,8 @@ namespace redb.Core.Providers.Base
                     if (IsRedbObjectWithoutId(item))
                     {
                         var nestedObj = (IRedbObject)item;
-                        // SET PARENT: If nested object has no parent, set base one
-                        if ((nestedObj.ParentId == 0 || nestedObj.ParentId == null) && parentObjectId > 0)
-                        {
-                            nestedObj.ParentId = parentObjectId;
-                        }
-                        var savedId = await SaveAsync((dynamic)item);
-                        processedList.Add((long)savedId);
+                        var savedId = await SaveAsync(nestedObj);
+                        processedList.Add(savedId);
                     }
                     else if (IsRedbObjectWithId(item))
                     {
@@ -1654,13 +1650,8 @@ namespace redb.Core.Providers.Base
             if (IsRedbObjectWithoutId(rawValue))
             {
                 var nestedObj = (IRedbObject)rawValue;
-                // SET PARENT: If nested object has no parent, set base one
-                if ((nestedObj.ParentId == 0 || nestedObj.ParentId == null) && parentObjectId > 0)
-                {
-                    nestedObj.ParentId = parentObjectId;
-                }
-                var savedId = await SaveAsync((dynamic)rawValue);
-                return (long)savedId;
+                var savedId = await SaveAsync(nestedObj);
+                return savedId;
             }
 
             if (IsRedbObjectWithId(rawValue))

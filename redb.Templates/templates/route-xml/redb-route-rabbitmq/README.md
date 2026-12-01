@@ -17,6 +17,9 @@ message does not block the queue.
 The module is a package (`.tpkg`) that a Tsak worker loads from its `modules/` folder; there is no `Main`
 to run.
 
+The project targets net10.0, the framework of the Tsak worker that loads it:
+a module built for net11.0 does not load in that worker.
+
 ## Layout
 
 | Path | What |
@@ -76,8 +79,9 @@ from the client.
 The difference to notice: the client sends with `replyTo=true&timeout={{rpc.timeout:5}}`, so the send waits for
 the reply (a reply queue of its own and a correlation id) and the step after it reads the reply as the body. The
 server needs no option: a request carries its reply address, and the body the route ends with goes back. The
-server has no retries and no handled error on purpose; a request that fails is not delivered again, the client
-sees its timeout.
+server has no error handler on purpose: a request that fails is tried again by the consumer (`maximumRetryAttempts`,
+5 by default, 1 s apart) and then rejected; with no dead letter exchange it is dropped, and the client sees its
+timeout.
 
 ## Change it
 

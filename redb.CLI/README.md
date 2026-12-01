@@ -117,6 +117,9 @@ redb export -p postgres -c "..." -o test.redb --dry-run
 | `--dry-run` | | No | Show what would be done without execution |
 | `--verbose` | `-v` | No | Enable verbose output |
 
+The file carries the previous names of renamed schemes and properties (`[RedbRename]`, `RedbScheme.RenamedFrom`), with
+`--schemes` those of the exported schemes. A file written before this history existed imports with none.
+
 Before it reads anything, the export checks that the source database has the schema of this CLI's redb version. An
 older one stops with `RedbSchemaOutdatedException`: upgrade it with `redb schema --upgrade` (SQLite: `redb init -p
 sqlite` upgrades an existing file) and export again. A newer one stops with `RedbSchemaNewerException`: export with the
@@ -163,6 +166,24 @@ With `--parallel` the rows are committed as they are loaded. The steps after the
 rebuild, the constraints) are each attempted; if any of them fails, the import exits with a non-zero code and its
 message lists every failed step. A script that runs the CLI must check the exit code, then run the import again with
 `--clean`.
+
+### `indexes` — Check and Repair the Base Indexes
+
+Compares the indexes of a database with those of the base schema of this version: every index that is missing, INVALID
+(PostgreSQL, an interrupted concurrent build) or defined otherwise is listed with what it serves.
+
+```bash
+redb indexes check  -p postgres -c "Host=localhost;Database=mydb;Username=postgres;Password=secret"
+redb indexes repair -p postgres -c "..."                   # every missing or INVALID one
+redb indexes repair -p mssql -c "..." -n IX__values__array_key
+redb indexes repair -p mssql -c "..." --offline            # SQL Server Standard/Express: build anyway
+```
+
+`check` only reads. `repair` builds with `CREATE INDEX CONCURRENTLY` on PostgreSQL, `WITH (ONLINE = ON)` on SQL Server
+editions that have it, plainly on SQLite. On SQL Server editions without ONLINE index operations it prints the
+statements and builds nothing unless `--offline` is given (an offline build blocks writes to the table). An index
+defined otherwise is reported and never changed. Both exit with code 2 while an index is still reported. The indexes of
+Pro modules are checked by the application (`CheckBaseIndexesAsync`).
 
 ### `flat` — Unfold Objects into Relational Tables
 
@@ -318,6 +339,7 @@ redb flat -a MyApp/bin/Release/net10.0/MyApp.Models.dll \
 |------|---------|
 | 0 | Success |
 | 1 | Error (connection failed, invalid options, SQL error) |
+| 2 | `indexes`: an index is still missing, INVALID or defined otherwise |
 
 ## License
 

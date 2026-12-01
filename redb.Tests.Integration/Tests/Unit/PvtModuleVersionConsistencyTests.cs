@@ -21,7 +21,7 @@ namespace redb.Tests.Integration.Tests.Unit;
 public class PvtModuleVersionConsistencyTests
 {
     private static readonly Regex ModuleVersionFunction = new(
-        @"FUNCTION\s+(?:\[?dbo\]?\.)?\[?pvt_module_version\]?[\s\S]*?RETURN\s+N?'(?<v>\d+(?:\.\d+){2,3})'",
+        @"FUNCTION\s+(?:\[?dbo\]?\.)?\[?pvt_module_version\]?[\s\S]*?RETURN\s+N?'(?<v>\d+\.\d+\.\d+)'",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
     private static readonly Regex NativeModuleVersion = new(
@@ -29,7 +29,7 @@ public class PvtModuleVersionConsistencyTests
 
     // pvt_module_compat: '<oldest module served>|<package version>' (PostgreSQL: SELECT '...'::text, SQL Server: RETURN N'...').
     private static readonly Regex ModuleCompatFunction = new(
-        @"FUNCTION\s+(?:\[?dbo\]?\.)?\[?pvt_module_compat\]?[\s\S]*?(?:RETURN|SELECT)\s+N?'(?<min>\d+(?:\.\d+){2,3})\|(?<pkg>\d+\.\d+\.\d+)'",
+        @"FUNCTION\s+(?:\[?dbo\]?\.)?\[?pvt_module_compat\]?[\s\S]*?(?:RETURN|SELECT)\s+N?'(?<min>\d+\.\d+\.\d+)\|(?<pkg>\d+\.\d+\.\d+)'",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
     /// <summary>
@@ -58,7 +58,7 @@ public class PvtModuleVersionConsistencyTests
     // The guard at the head of the module: the own version it compares a deployed module with
     // (PostgreSQL: _own constant text := '...', SQL Server: @own nvarchar(50) = N'...').
     private static readonly Regex GuardOwnVersion = new(
-        @"(?:_own\s+constant\s+text\s*:=|@own\s+nvarchar\(50\)\s*=)\s*N?'(?<v>\d+(?:\.\d+){2,3})'",
+        @"(?:_own\s+constant\s+text\s*:=|@own\s+nvarchar\(50\)\s*=)\s*N?'(?<v>\d+\.\d+\.\d+)'",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
     /// <summary>

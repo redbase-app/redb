@@ -34,7 +34,7 @@ Upgrading from an earlier version: see [UPGRADING.md](UPGRADING.md) and [CHANGEL
 | Learn curve | DbContext, Fluent API, migrations, conventions | One interface: `IRedbService`. One attribute: `[RedbScheme]` |
 | Forgot Include? | Runtime crash or silent null | Impossible — Props are always loaded |
 
-> **Strong typing — real columns, not JSON blobs.** Each property of your `*Props` class is a row in the `_values` table, indexed, and its value goes into a column typed by the property type: `string` → `text` (`nvarchar` on SQL Server), `decimal` → `numeric(38,18)` (on SQLite the value sits in a `REAL` column by default, or in `TEXT` in the exact mode), `DateTime` → `timestamptz`. A `REAL` keeps about 15 significant digits of a decimal exactly; a value with more digits comes back as the nearest number the column holds, and from the 17th digit on that number can differ between .NET runtimes, so keep amounts that need more digits in the exact mode. The table carries real foreign keys to the object, the structure and the referenced objects, and arrays and dictionaries are normalised rows as well. Your data is queryable, filterable, and aggregatable at the SQL level — no `JSON_VALUE` hacks, no full-table JSON scans, no cast errors at runtime.
+> **Strong typing — real columns, not JSON blobs.** Each property of your `*Props` class is a row in the `_values` table, indexed, and its value goes into a column typed by the property type: `string` → `text` (`nvarchar` on SQL Server), `decimal` → `numeric(38,18)` (on SQLite the value sits in a `REAL` column by default, or in `TEXT` in the exact mode), `DateTime` → `timestamptz`. A `REAL` keeps about 15 significant digits of a decimal exactly; a value with more digits comes back as the nearest number the column holds, and from the 17th digit on that number can differ between .NET runtimes, so keep amounts that need more digits in the exact mode. The index is by value for every column type, with one exception: on SQL Server a string value (`nvarchar(max)`) cannot be an index key, so a filter by a string field reads the rows of that field and not a range by value. The table carries real foreign keys to the object, the structure and the referenced objects, and arrays and dictionaries are normalised rows as well. Your data is queryable, filterable, and aggregatable at the SQL level — no `JSON_VALUE` hacks, no full-table JSON scans, no cast errors at runtime.
 
 ### Measured against EF Core
 
@@ -278,6 +278,20 @@ database in step needs no schema work, takes no lock and goes through. If schema
 package, a scheme changed in code), the start stops with an error saying to give the login access to `master` or to
 deploy with the DBA scripts.
 
+**Upgrading a cluster.** A start applies the module of its own package when the database holds an older one, or none.
+From 4.8.0 on a start never puts its module over a newer one: the newer module states which packages it still serves,
+and an older node starts with a warning when it is among them, or stops with `RedbSchemaNewerException` ("Upgrade the
+redb packages of this application; the database was left unchanged") when it is not. A SQLite file does the same through
+its `_schema_compat` row. Nodes of 4.8.0 and later versions may therefore run against one database during a rolling
+upgrade. The script of `GetUpgradeScript()` / `redb schema --upgrade` holds to the same rule when a DBA runs it by hand:
+over a newer module it raises the same sentence before its first change. Run it so that an error stops it
+(`psql -v ON_ERROR_STOP=1`; on SQL Server the script stops the later batches itself).
+
+A node of 4.7.x or older does not know the rule and still puts its own module back over a newer one. For a rolling
+upgrade from 4.7.x to 4.8.0, upgrade every node together, or let the DBA apply the new module once from
+`GetUpgradeScript()` / `redb schema --upgrade` and start all nodes with `AutoApplyDatabaseUpgrades = false`: a node of
+the old version then stops at start instead of changing the database.
+
 **Schema problems.** Some problems of the schema do not stop the service but need a person, for example a root field
 of a scheme written twice by nodes of an older version (see UPGRADING.md, "Duplicate root structures"). Each one is
 logged as an error at every start until it is resolved, and `IRedbService.SchemaProblems` lists them, so a health check
@@ -331,6 +345,10 @@ matters most. A refresh corrects estimates that went stale; it is not a cure for
   yourself; in our test that took 6 seconds on a 2.45 GB file.
 - PostgreSQL: autovacuum analyzes a table once enough of its rows changed, so statistics catch up on their own over
   time. After a bulk load run `ANALYZE` (or `AnalyzeAsync`) right away rather than wait for it.
+  A new database is the other case: its small tables stay below autovacuum's threshold (50 rows plus 10 %) for a long
+  time and have no statistics at all. While `_objects` or `_values` has none, Pro runs each query with nested loops off
+  and checks the state every 30 seconds, which costs two extra round trips per query; a lookup by object id is exempt.
+  Run `AnalyzeAsync()` once after the first data is in, and the extra round trips stop.
 
 ### Client-side: Blazor WebAssembly & mobile
 
@@ -383,7 +401,7 @@ builder.Services.AddRedbPro(o => o
 |---------|-----|-------|
 | Save single object | `SaveAsync(obj)` | Create or update |
 | Load by ID | `LoadAsync<T>(id)` | Returns `RedbObject<T>` with Props |
-| Bulk insert | `AddNewObjectsAsync(objects)` | New objects in bulk (COPY on PostgreSQL) instead of one INSERT each |
+| Bulk insert | `AddNewObjectsAsync(objects)` | New objects in bulk (COPY on PostgreSQL) instead of one INSERT each; a nested new object keeps the `ParentId` it carries, as in `SaveAsync` |
 | Batch save | `SaveAsync(IEnumerable<IRedbObject>)` | Save multiple objects at once |
 | Delete | `DeleteAsync(obj or id)`, `DeleteAsync(ids)` | Single or batch delete |
 | Delete in the background | `SoftDeleteAsync(...)`, `DeleteWithPurgeAsync(ids)` | Move to trash, purge in batches |
@@ -500,16 +518,35 @@ All saved and loaded with a single `SaveAsync` / `LoadAsync`. Fields can be adde
 | Feature | Example | Notes |
 |---------|---------|-------|
 | Comparison | `.Where(e => e.Salary > 75000)` | `>`, `<`, `>=`, `<=`, `==`, `!=` |
-| AND / OR / NOT | `.Where(e => e.Age >= 30 && e.Salary > 70000)` | Standard boolean logic |
+| AND / OR / NOT | `.Where(e => e.Age >= 30 && e.Salary > 70000)` | SQL logic: see [Fields without a value](#fields-without-a-value) |
 | Chained Where | `.Where(...).Where(...)` | Multiple calls = AND |
 | WhereIn | `.WhereIn(e => e.Department, values)` | SQL `IN (...)` clause |
 | Nullable fields | `.Where(e => e.Code == null)` | IS NULL / IS NOT NULL |
 | Base field filters | `.WhereRedb(o => o.DateCreate.Year == 2025)` | Filter on `_objects` table fields directly |
 | WhereInRedb | `.WhereInRedb(x => x.Id, ids)` | IN on base fields — direct |
 
-A comparison, a negated one included (`!=`, `!(p.F == x)`, `!list.Contains(p.F)`), does not return the objects whose field
-has no value, as in SQL. One exception: on SQL Server Free a negated comparison of a list item's `Id`, `Value` or
-`Alias`, such as `!(p.Status.Id == id)` or `!ids.Contains(p.Status.Id)`, also returns the objects without a list item.
+### Fields without a value
+
+An object can have no value for a field: a `null` that was saved, a field added after the object was, a dictionary
+entry with a key the object does not have, or (Pro) an element by an index past the end of its array. Filters treat it
+the way SQL treats `NULL`, on every provider, in Free and Pro alike:
+
+- `p.F == v` and `p.F != v` both leave it out. So do `!(p.F == v)`, `p.F != p.G` when either field has no value, and
+  `!list.Contains(p.F)`.
+- To include it, say so: `p.F != v || p.F == null`, `p.F != p.G || p.F == null || p.G == null`,
+  `!list.Contains(p.F) || p.F == null`.
+- A `null` inside the list of `Contains` is ignored: `[a, null]` filters as `[a]`. To match the objects without a value,
+  add `|| p.F == null`.
+- `p.F == null` and `p.F != null` select exactly the objects without and with a value.
+- One exception: on SQL Server Free a negated comparison of a list item's `Id`, `Value` or `Alias`, such as
+  `!(p.Status.Id == id)` or `!ids.Contains(p.Status.Id)`, also returns the objects without a list item.
+
+This differs from LINQ to objects, and from EF Core's default, which adds the `IS NULL` check to every `!=` itself unless
+the context is configured with `UseRelationalNulls()`. Measured with EF Core 10.0.15 on PostgreSQL over 1,000 rows, 142
+of them without a value for `N`: `Where(p => p.N != 3)` returns 772 rows in redb and in plain SQL (`N <> 3`), 914 in EF
+Core and in LINQ.
+
+Sorting puts the objects without a value first when ascending and last when descending, as LINQ does, on every engine.
 
 ### DateTime
 
@@ -591,6 +628,13 @@ providers, and the one trap worth knowing.
 | Exclude element | `.Where(e => e.Skills.Contains("C#") && !e.Skills.Contains("intern"))` |
 | Mixed with scalars | `.Where(e => e.Age > 30 && e.Skills.Contains("C#"))` |
 | Condition on an element of a class array (Pro) | `.Where(e => e.Contacts!.Any(c => c.Type == "email" && c.IsVerified))` |
+| Element by index (Pro) | `.Where(e => e.SkillLevels![0] == 5)`, `.Where(e => e.Contacts![0].Value == email)` |
+
+An element by index is read in a filter of redb Pro: an element of an array or a list field of the object, or one field
+of an element of a class, by a non-negative index given as a constant or a variable. An element past the end is a field
+without a value (see [Fields without a value](#fields-without-a-value)). Refused with `NotSupportedException`: an
+element that is a list item or an object reference (use `Any(...)`), a field of a class inside an element, an element of
+an element, an element in a sort, a group key or a window key, and any element by index on the free providers.
 
 In `Any` over an array or a list of classes, every condition reads the same element. The element's own fields of a
 simple type can be read; a field the element has no value for matches neither `==` nor `!=`. The free providers refuse
@@ -738,6 +782,10 @@ Named lookup lists with items, useful for statuses, categories, roles.
 | Filter by item identity | `.Where(p => p.Status == activeItem)` |
 | WhereIn on item values | `.WhereIn(p => p.Status!.Value, values)` |
 | Any in item array | `.Where(p => p.Roles!.Any(r => r.Value == "Admin"))` |
+| No item with a value | `.Where(p => !p.Roles!.Any(r => r.Value == "Admin"))` (an empty or missing list included) |
+
+`Any` over list items compares an item's `Value`, `Alias` or `Id` with `==` only; another operator is refused with
+`NotSupportedException`.
 
 ### Export / Import (Database Portability)
 
@@ -754,6 +802,14 @@ Full database export/import via `.redb` files (JSONL, optionally ZIP-compressed)
 | CLI | `redb export` / `redb import` commands |
 
 ### Users, Roles & Permissions
+
+> **Object permissions and roles are deprecated** and will be removed in a future major version: the permission and
+> role methods (`CanUser…`, `GrantPermissionAsync`, `RoleProvider` and the rest) and the `DefaultCheckPermissionsOn…`
+> settings are marked `[Obsolete]`. In the 4.x line they keep working as they are and get no further development.
+> Authorise in the application, as redb.Identity does, or use the database's own roles and row-level security. Users
+> stay: they are the owner and the author of the last change of every object. Note that `DefaultCheckPermissionsOnQuery`
+> filters queries of the free providers only, row by row after the page is read (a page may come back short, a count is
+> not filtered); queries of redb Pro are not filtered by permissions.
 
 Built-in user management with password hashing, roles, and object-level permissions. No external identity provider required.
 
@@ -809,6 +865,17 @@ using var subscription = registry.Add(new NotifyOnSave(hub));
 // ... until the module stops
 ```
 
+### Deadlocks and retries
+
+When SQL Server (error 1205) or PostgreSQL (40P01) picks a transaction as a deadlock victim, the server has already rolled the whole transaction back. Only the code that owns the transaction can run its unit again, so redb retries only the units it owns: a save, a delete by ids, a soft-delete mark and a purge batch called outside any transaction run again up to three times with a short growing delay. Inside your transaction (`ExecuteAtomicAsync`, an explicit one, or a `TransactionScope`) nothing is retried and the deadlock reaches you unchanged; `ExecuteAtomicAsync` never runs your delegate twice. To retry your own unit, wrap the whole call made outside any transaction:
+
+```csharp
+var reserved = await DeadlockRetryHelper.ExecuteWithRetryAsync(redb.Context, () =>
+    redb.Context.ExecuteAtomicAsync(async () => { /* read, then write */ return true; }));
+```
+
+The overload taking the context does not retry when that context is already in a transaction, and none of them retries inside a `TransactionScope`, so the same code is safe when it is later called from within one.
+
 ---
 
 ## Architecture
@@ -857,36 +924,99 @@ Pro in pure C#).
 that exists in the database, the materializer silently skips it. Old binaries
 safely read newer data — no exception is thrown.
 
-**Write path is destructive by default.** `InitializeAsync()` runs
-`AutoSyncSchemesAsync()` which calls `SyncSchemeAsync<T>()` per scheme. By
-default this **deletes** any `_structures` row not present in the C# Props
-class, and every `_values` row referencing those structures is silently
-removed as well:
-
-- **PostgreSQL** — the FK `_values._id_structure -> _structures._id` is
-  declared `ON DELETE CASCADE`.
-- **MSSQL** — the FK is `NO ACTION` (MSSQL forbids multiple cascade paths
-  into `_values`), but the trigger `TR__structures__cascade_values`
-  (`INSTEAD OF DELETE` on `_structures`) deletes the dependent `_values`
-  rows first, producing the same runtime effect as PostgreSQL.
-- **SQLite** — the same FK is `ON DELETE CASCADE`; foreign keys are switched on for every connection.
-
-For rolling / blue-green deployments where old and new app versions may share
-the database, disable destructive sync:
+**Taking data away needs a version.** `InitializeAsync()` synchronises every scheme with its Props class. Adding a
+property adds its structure. Removing a property, or changing its type, takes stored data away: the structure is
+deleted with every value of it, or the values are converted to the new type. The sync does that only for a class that
+says it is newer than the database, by a version the programmer raises:
 
 ```csharp
-services.AddRedb(options => options
-    .UsePostgres(connectionString)
-    .Configure(c => c.DefaultStrictDeleteExtra = false));
+[RedbScheme("Orders", Version = 2)]   // raised when a property was removed or changed its type
+public class OrderProps { ... }
 ```
 
-When destructive sync is enabled and structures are actually removed, an
-`ILogger.LogWarning` is emitted listing the scheme name and the structure
-ids / names being deleted.
+The database records the version each scheme was last synchronised with (`_schemes._version`, never lowered):
 
-A save rewrites the full value set of the object, so the fields an older version
-does not know are lost when that version saves the object: old and new versions
-should not write to the same object during the multi-version window.
+| Class version against the database | The sync | A save |
+|---|---|---|
+| higher | deletes the structures the class no longer declares, converts changed types, records the version | as usual |
+| equal (also: no `Version`, which is 0) | adds what the class lacks; keeps removed fields and old types, with a warning | keeps the fields it does not know |
+| lower (an older build next to a newer one) | changes nothing, with a warning | refused with `RedbPropsClassOlderException` |
+
+A field kept this way stays in the database with its values; `DropUnknownStructuresAsync<TProps>()` lists such fields
+with their value counts, and with `dryRun: false` deletes them. A change inside a nested class is a change of every
+scheme that uses that class: raise the version of each.
+
+`DefaultDestructiveSyncAtEqualVersion` (on in the Development profile, off otherwise) lets a class of the same version
+delete and convert too, for a local database during development. The Production profile, and no profile, keep the
+guard: a type (or collection kind) changed without a raised version is held, the property is read through the stored
+type's converter, and saves of that scheme are refused with `RedbPropertyTypeHeldException` until the version is
+raised.
+
+When a structure is deleted, its values go with it: on PostgreSQL and SQLite by the foreign key
+`_values._id_structure -> _structures._id ON DELETE CASCADE`, on SQL Server by the trigger
+`TR__structures__cascade_values` (SQL Server forbids the cascade path). An `ILogger.LogWarning` names the scheme and
+the structures, both when they are deleted and when the version rule keeps them.
+
+**Old and new builds side by side.** During a rolling upgrade a node on the old build may start and save while a new
+one runs:
+
+- A new property needs no version. The old build's sync keeps it, and its saves keep the new field's values. A new field
+  under a nested class or a collection the old class knows cannot be kept when the old build replaces that part: that
+  save is refused with `RedbPropsClassOlderException`, naming the fields.
+- A removed property or a changed type needs a raised version. Once the new build has synchronised, the old build's sync
+  changes nothing and its saves of that scheme are refused, so it cannot write the old shape over the new one. Upgrade
+  the old nodes, or route the writes of that scheme to the new ones, until the rollout ends.
+
+### Renaming a property
+
+A property renamed in C# is, to the sync, a new property next to an old one: the old one keeps its values but the class
+no longer reads them, and a class of a raised version deletes it with them. Give the renamed property its previous name
+and the stored property is renamed in place instead:
+
+```csharp
+public class OrderProps
+{
+    [RedbRename("Title")]                 // stored as Title until now
+    public string Heading { get; set; } = "";
+
+    public AddressProps Address { get; set; } = new();
+}
+
+public class AddressProps
+{
+    [RedbRename("City")]                  // nested classes work the same way
+    public string Town { get; set; } = "";
+}
+```
+
+- The structure keeps its id, so every stored value stays; the next start finds `Heading` and does nothing.
+- A chain of renames is the attribute repeated: `[RedbRename("Title")]` and `[RedbRename("Heading")]` on `Caption`
+  renames a database at any point of the chain.
+- If the database holds both `Heading` and `Title`, the start stops with `RedbRenameConflictException` and changes
+  nothing: each may hold values, and picking one would lose the other.
+- A rename together with a type change renames first, then migrates the type as for any property.
+- The previous names are kept in `_structures._renamed_from`. A node that still runs the class with `Title` stops at
+  its sync with `RedbRenameConflictException`, instead of adding `Title` again and deleting `Heading`. Nodes of
+  packages older than this feature do not know the column: upgrade the packages first, or roll out the rename with
+  `DefaultStrictDeleteExtra = false`.
+- `[RedbRename]` stays on the property for good, the chain in order, its first name first. The first name orders the
+  property in the object hash, so the hashes stored before the rename stay valid after it. A start whose class lost
+  the attribute, or declares another first name than the history in `_renamed_from`, stops with
+  `RedbRenameConflictException`. The one case the check cannot see: a database created directly with the renamed
+  class has no history yet.
+- A freed name may be taken by a new property once the rename is applied: `[RedbRename("Title")]` on `Heading` next to
+  a new `Title` is allowed. While the database still stores `Title` and not `Heading`, such a class is refused at
+  start, since the stored `Title` could belong to either property; apply the rename first.
+- Two properties cannot swap names in one step (`[RedbRename("Right")]` on `Left` and `[RedbRename("Left")]` on
+  `Right`): the start refuses it. Swap through a temporary name, one deployment per rename.
+
+A scheme is renamed the same way through `RedbScheme`, oldest previous name first; a previous FullName works too, for a
+class without an explicit name that was renamed or moved:
+
+```csharp
+[RedbScheme(Name = "orders", RenamedFrom = ["order", "Shop.Models.OrderProps"])]
+public class OrderProps { /* ... */ }
+```
 
 ### Modules in a collectible AssemblyLoadContext
 
@@ -937,7 +1067,9 @@ the SQL module installed in the database (PL/pgSQL, T-SQL, or a native loadable 
 in C#, materializes Props in parallel, and adds:
 
 - the query planner (`EnablePvtPrefilter`, on by default) with the streams form, which reads a page, a count or an
-  aggregate without pivoting every object of the scheme;
+  aggregate without pivoting every object of the scheme; `using (redb.WithQueryPlanner(false)) { ... }` switches it
+  for one block of code without touching concurrent requests (it holds for the queries run inside the block, tasks
+  started there included; on Free it changes nothing);
 - `PropsSaveStrategy.ChangeTracking`: a save writes only the values that changed;
 - data migrations of Props classes (`IRedbMigration<T>`, `MigrateAsync`);
 - SQLite in pure C# (`redb.SQLite.Pro`), for Blazor WebAssembly and mobile;

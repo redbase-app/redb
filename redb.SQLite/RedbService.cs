@@ -1,3 +1,4 @@
+#pragma warning disable CS0618 // implements or uses the deprecated object permissions and roles (RedbDeprecation)
 using Microsoft.Extensions.Logging;
 using redb.Core;
 using redb.Core.Data;
@@ -35,7 +36,10 @@ public class RedbService : RedbServiceBase
     protected override string DatabaseTypeName => "SQLite";
     
     protected override ISqlDialect SqlDialect => _dialect;
-    
+
+    /// <summary>The indexes of a fresh SQLite database of this build (SqliteIndexCatalog, generated and pinned by a test).</summary>
+    protected override IReadOnlyList<Core.Models.RedbExpectedIndex> ExpectedIndexes => SqliteIndexCatalog.Base;
+
     protected override string GetVersionSql => "SELECT sqlite_version()";
 
     // Bytes, like pg_database_size on PostgreSQL: the pages the database file holds.
@@ -77,9 +81,10 @@ public class RedbService : RedbServiceBase
     protected override ITreeProvider CreateTreeProvider(
         IRedbContext context, IObjectStorageProvider objectStorage, IPermissionProvider permissionProvider,
         IRedbObjectSerializer serializer, IRedbSecurityContext securityContext,
-        ISchemeSyncProvider schemeSync, RedbServiceConfiguration config, ILogger? logger)
+        ISchemeSyncProvider schemeSync, RedbServiceConfiguration config, ILogger? logger,
+        redb.Core.Interception.RedbSaveInterceptorPipeline? saveInterceptors)
         => new SqliteTreeProvider(context, objectStorage, permissionProvider, 
-            serializer, securityContext, schemeSync, config, logger);
+            serializer, securityContext, schemeSync, config, logger, saveInterceptors);
     
     protected override ILazyPropsLoader CreateLazyPropsLoader(
         IRedbContext context, ISchemeSyncProvider schemeSync, IRedbObjectSerializer serializer,
@@ -168,10 +173,19 @@ public class RedbService : RedbServiceBase
     ///     field, without reading the text. A filter Field == null over a text field reads it (2026-10-21).
     /// 13 — the table _schema_compat: which builds a file still serves (<see cref="SchemaCompatMinReader"/>). A build
     ///     whose schema version is below the file's leaves the file as it is and opens it when that row allows,
-    ///     otherwise it stops with RedbSchemaNewerException (2026-11-14). In 4.7.5 the same step also stores
-    ///     TimeOnly and TimeSpan as Ticks in _Long: _types._db_type and _scheme_metadata_cache.db_type say Long for them.
+    ///     otherwise it stops with RedbSchemaNewerException (2026-11-14).
+    /// 14 — _structures._renamed_from and _schemes._renamed_from: the previous names the sync records when it applies a
+    ///     rename ([RedbRename], RedbScheme.RenamedFrom), read to stop a class older than the rename (2026-11-18).
+    /// 15 — TimeOnly and TimeSpan as Ticks in _Long: _types._db_type and _scheme_metadata_cache.db_type say Long for
+    ///     them. Older builds read and write them as text, so the file refuses them (<see cref="SchemaCompatMinReader"/>
+    ///     15, 2026-11-21).
+    /// 16 — _schemes._version: the version of the Props class the scheme was last synchronised with
+    ///     (RedbScheme.Version); the sync deletes a structure or changes its type only for a class of a higher version
+    ///     (2026-11-29). Older builds ignore the column, so the oldest reader stays as it was.
+    /// 17 — IX__values__array_parent_id is dropped where a non-partial index led by _array_parent_id remains
+    ///     (IX__values__array_parent_index), the step PostgreSQL module 0.7.33 makes (2026-11-30).
     /// </remarks>
-    public static int SchemaVersion { get; } = 13;
+    public static int SchemaVersion { get; } = 17;
 
     /// <summary>
     /// The oldest schema version that may open a file of this build: written into <c>_schema_compat</c> with every
@@ -179,10 +193,10 @@ public class RedbService : RedbServiceBase
     /// never lower it. <see cref="SchemaCompatPackage"/> is the redb package version that first shipped that schema
     /// version, named to the operator of an older build that may not open the file.
     /// </summary>
-    // 13: an older build would write TimeOnly/TimeSpan as text into a file whose readers take ticks (step 13).
-    private const int SchemaCompatMinReader = 13;
+    // 15: an older build would write TimeOnly/TimeSpan as text into a file whose readers take ticks (step 15).
+    private const int SchemaCompatMinReader = 15;
 
-    private const string SchemaCompatPackage = "4.7.5";
+    private const string SchemaCompatPackage = "4.8.0";
 
     /// <summary>
     /// The schema upgrades of <see cref="ApplySchemaUpgradeStepsAsync"/> under the schema lock, the version asked again
@@ -493,12 +507,37 @@ public class RedbService : RedbServiceBase
         }
 
         // 13 - _schema_compat: which builds the file still serves. Written by the stamp below, with every stamp.
-        // Also 13 in 4.7.5 - TimeOnly and TimeSpan are stored as Ticks in _Long: the type rows and their copy in the metadata cache
+
+        // 14 - the previous names of renamed structures and schemes ([RedbRename], RedbScheme.RenamedFrom).
+        foreach (var table in new[] { "_structures", "_schemes" })
+        {
+            if (!await ColumnExistsAsync(table, "_renamed_from"))
+                await Context.ExecuteAsync($"ALTER TABLE {table} ADD COLUMN _renamed_from TEXT NULL");
+        }
+
+        // 15 - TimeOnly and TimeSpan are stored as Ticks in _Long: the type rows and their copy in the metadata cache
         // say Long. Values already stored as text are not converted (UPGRADING.md gives the statement).
         await Context.ExecuteAsync(
             "UPDATE _types SET _db_type = 'Long' WHERE _id IN (-9223372036854775685, -9223372036854775684) AND _db_type <> 'Long'");
         await Context.ExecuteAsync(
             "UPDATE _scheme_metadata_cache SET db_type = 'Long' WHERE _type_id IN (-9223372036854775685, -9223372036854775684) AND db_type <> 'Long'");
+
+        // 16 - the version of the Props class a scheme was last synchronised with (RedbScheme.Version).
+        if (!await ColumnExistsAsync("_schemes", "_version"))
+            await Context.ExecuteAsync("ALTER TABLE _schemes ADD COLUMN _version INTEGER NULL");
+
+        // 17 - IX__values__array_parent_id (_array_parent_id) is the leading column of IX__values__array_parent_index,
+        // which serves its lookups and the ON DELETE CASCADE of FK__values__array_parent. Dropped only where another
+        // non-partial index led by _array_parent_id remains: a file created by an old version may lack the wide one, and
+        // the cascade must keep an index. Put back by hand:
+        //   CREATE INDEX "IX__values__array_parent_id" ON _values (_array_parent_id);
+        var wideParentIndexes = await Context.ExecuteScalarAsync<long>(
+            "SELECT COUNT(*) FROM pragma_index_list('_values') l " +
+            "WHERE l.name <> 'IX__values__array_parent_id' AND l.partial = 0 " +
+            "AND EXISTS (SELECT 1 FROM pragma_index_info(l.name) i WHERE i.seqno = 0 AND i.name = '_array_parent_id')");
+        if (wideParentIndexes > 0)
+            await Context.ExecuteAsync("DROP INDEX IF EXISTS \"IX__values__array_parent_id\"");
+
         await StampSchemaVersionAsync();
     }
 
@@ -582,6 +621,59 @@ public class RedbService : RedbServiceBase
         if (_ensuringDatabase) return;
         if (!await TableExistsAsync("_schemes")) return;
         await ApplySchemaUpgradesAsync();
+        await KeepPlannerStatisticsAsync();
+    }
+
+    /// <summary>Value rows from which a file without planner statistics is analyzed at start-up.</summary>
+    internal const int PlannerStatisticsThreshold = 10_000;
+
+    /// <summary>
+    /// Planner statistics of the file (<c>KeepSqlitePlannerStatistics</c>). Without <c>sqlite_stat1</c> SQLite costs an
+    /// index lookup at a few rows whatever the table holds, and may put the scheme's index of <c>_objects</c> on the outer
+    /// loop of a statement that a page of a hundred rows should drive. A file an application filled has none: SQLite
+    /// gathers them only on ANALYZE. So a file with no statistics for <c>_objects</c> and <c>_values</c> and at least
+    /// <see cref="PlannerStatisticsThreshold"/> value rows is analyzed here, sampled by <c>MaintenanceAnalysisLimit</c>;
+    /// a smaller file is left alone, because statistics of a nearly empty file stay behind as it grows and mislead more
+    /// than none. A file that has statistics gets <c>PRAGMA optimize</c>, which analyzes again, sampled the same way, only
+    /// the tables whose row count changed tenfold since. A file that cannot be written is left as it is.
+    /// </summary>
+    private async Task KeepPlannerStatisticsAsync()
+    {
+        if (!Configuration.KeepSqlitePlannerStatistics)
+            return;
+
+        try
+        {
+            var limit = Configuration.MaintenanceAnalysisLimit;
+            await Context.ExecuteAsync($"PRAGMA analysis_limit = {(limit > 0 ? limit : 0)}");
+
+            var haveStatistics = await Context.ExecuteScalarAsync<long?>(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'sqlite_stat1'") != null
+                && await Context.ExecuteScalarAsync<long?>(
+                    "SELECT 1 FROM sqlite_stat1 WHERE tbl IN ('_objects', '_values') LIMIT 1") != null;
+            if (haveStatistics)
+            {
+                // 0x10002: analyze where it pays (0x02), over every table, not only those this connection has read (0x10000).
+                await Context.ExecuteAsync("PRAGMA optimize = 0x10002");
+                return;
+            }
+
+            var rows = await Context.ExecuteScalarAsync<long?>(
+                $"SELECT count(*) FROM (SELECT 1 FROM _values LIMIT {PlannerStatisticsThreshold})") ?? 0;
+            if (rows < PlannerStatisticsThreshold)
+                return;
+
+            var started = System.Diagnostics.Stopwatch.StartNew();
+            await Context.ExecuteAsync("ANALYZE");
+            Logger?.LogInformation("Planner statistics gathered for the SQLite file in {Elapsed} ms (sample limit {Limit}).",
+                started.ElapsedMilliseconds, limit);
+        }
+        catch (Microsoft.Data.Sqlite.SqliteException ex) when (ex.SqliteErrorCode is 5 or 6 or 8)
+        {
+            // SQLITE_BUSY, SQLITE_LOCKED, SQLITE_READONLY: another process holds the file, or it is opened read-only.
+            Logger?.LogWarning(ex, "Planner statistics of the SQLite file were not refreshed: the file cannot be written now. " +
+                "IMaintenanceProvider.AnalyzeAsync gathers them on demand.");
+        }
     }
 
     /// <summary>

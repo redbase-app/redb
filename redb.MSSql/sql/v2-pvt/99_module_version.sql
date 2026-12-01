@@ -23,7 +23,7 @@ RETURNS nvarchar(50)
 WITH SCHEMABINDING
 AS
 BEGIN
-    RETURN N'0.2.40.2|4.7.5';
+    RETURN N'0.2.43|4.8.0';
 END;
 GO
 
@@ -218,15 +218,36 @@ BEGIN
     --          of @distinct_on, and the wrapper keeps _rn = 1 ordered by _ord. Until 0.2.30 the first key only was
     --          partitioned, ranked by (SELECT 1), with the ordering applied outside, where a Props column does not
     --          resolve: TreeQuery(...).DistinctBy(x => x.IsActive) failed with "Invalid column name 'IsActive'".
-    -- 0.2.40.2 - 4.7.5. dbo.pvt_module_compat(): what this module still serves, read by packages whose module is
-    --          older; they leave a newer module in place instead of putting their own back. The other module fixes of
-    --          4.7.5 ride on this version too.
-    -- 0.2.40.1 - 4.7.4. pvt_json_text: the pushed base condition ($.push of pvt_split_filter, read in 16, 20,
-    --          21, 22 and 23) and the $const of $contains/$startsWith/$endsWith over an expression and of a window
-    --          argument (14, 23) are read through OPENJSON. JSON_VALUE returned NULL for a text over 4,000 characters
+    -- 0.2.50 - IX__values__array_parent_id is dropped where another unfiltered index led by _array_parent_id remains
+    --          (IX__values__array_parent_index; 00_module_init.sql). No function changed.
+    -- 0.2.49 - _schemes._version (00_module_init.sql): the version of the Props class last synchronised; the sync deletes
+    --          a structure or changes its type only for a class of a higher version. No function changed.
+    -- 0.2.48 - TimeOnly and TimeSpan as Ticks in _Long: _types and the metadata cache say Long (00_module_init.sql),
+    --          pvt_db_type_to_value_column maps both to _Long, get_value_column (27) maps TimeOnly to _Long (it
+    --          went to _DateTimeOffset). Stored text values are not converted.
+    -- 0.2.47 - pvt_json_text: the pushed base condition ($.push of pvt_split_filter, read in 16, 20, 21, 22 and 23)
+    --          and the search constant of $contains/$startsWith/$endsWith over an expression and of a window argument
+    --          ($const, 14 and 23) are read through OPENJSON. JSON_VALUE returned NULL for a text over 4,000 characters
     --          and the condition was dropped: WhereRedb(ParentId in 400+ ids) with a props filter or a GroupBy returned
-    --          every object of the scheme the props filter let through. Release 4.8.0 carries the same change as 0.2.47;
-    --          0.2.40.1 sorts below it, so a later package upgrades the module as usual.
+    --          every object of the scheme the props filter let through.
+    -- 0.2.46 - _structures._renamed_from and _schemes._renamed_from (00_module_init.sql): the previous names the sync
+    --   records when it applies a rename ([RedbRename], RedbScheme.RenamedFrom). No function changed.
+    -- 0.2.45 - pvt_build_query_sql returns [_ord] next to [_id], the position of the row in the order of the query, and
+    --          the caller sorts by it: a number given outside (ROW_NUMBER() OVER (ORDER BY (SELECT NULL))) may run before
+    --          the inner sort, and OrderByDescending(key).DistinctBy(key) came back ascending. pvt_build_hierarchical_conditions
+    --          reads an exact $level with JSON_VALUE: JSON_QUERY returns NULL for a scalar, and {"$level": 1} was
+    --          dropped from the filter (2026-11-14).
+    -- 0.2.44 - pvt_build_query_sql: an order without paging is kept with OFFSET 0 ROWS; it was dropped, and OrderBy
+    --          without Take came back in the order of the plan (2026-11-14).
+    -- 0.2.43 - 32_delete_cascade.sql: delete_object_cascade and delete_objects_cascade move into the module, collect under update locks
+    --          in a transaction of their own and return the number of requested objects this call deleted, as PostgreSQL
+    --          and SQLite do; they returned the ids collected, descendants and objects another session had just deleted included. sp_mark_for_deletion checks again that
+    --          the object is not in the trash yet when it moves it (2026-11-14).
+    -- 0.2.42 - dbo.pvt_module_compat(): what this module still serves, read by packages whose module is older; they
+    --          leave a newer module in place instead of putting their own back (2026-11-14). No other function changed.
+    -- 0.2.41 - 31_node_permissions_trigger.sql: tr_auto_create_node_permissions is disabled, as on PostgreSQL; the bulk
+    --          copy of new rows now fires triggers and checks the foreign keys, and the two providers must keep
+    --          saving the same rows (2026-11-13).
     -- 0.2.40 - pvt_build_window_sql: AVG casts its operand to NUMERIC(38, 10), as pvt_agg_expr does; over a bigint
     --          field the window average cut the fraction off (32 for 32.25) (2026-11-03).
     -- 0.2.39 - pvt_build_cte_sql, narrow shape over a tree source: the objects read their values through OUTER APPLY,
@@ -251,7 +272,7 @@ BEGIN
     --          _array_parent_id IS NOT NULL (the filtered covering index: 950 -> 160 ms on 200 thousand elements);
     --          what it cannot answer returns '--error: <text>' instead of NULL. The outer filter that fails to
     --          compile is refused; it used to be dropped (2026-11-02).
-    RETURN N'0.2.40.2';
+    RETURN N'0.2.50';
 END;
 GO
 

@@ -25,29 +25,50 @@ namespace redb.Postgres.Query;
 public partial class PostgresTreeQueryProvider
 {
     /// <summary>
-    /// Step 1+2 of <c>WhereHasAncestor</c> inversion:
-    ///   * find ancestor ids of <c>hasAncestorFilter.TargetSchemeId</c> matching the inner condition;
-    ///   * rewrite the context (<c>ParentIds = ancestorIds</c>, drop the HasAncestor filter)
-    ///     and recurse into <see cref="ExecuteTreeToListAsync"/> to fetch the descendants.
+    /// <c>WhereHasAncestor</c> by inversion:
+    ///   * the ids of the objects of <c>hasAncestorFilter.TargetSchemeId</c> that match the inner condition, looked for
+    ///     below the start of the query as deep as the query reaches;
+    ///   * their descendants down to the filter's maxDepth (counted up from the returned object: 1 = the parent);
+    ///   * the query itself, with the filter replaced by a condition on those ids, so its start, depth, Where and
+    ///     paging apply as to any other query.
     /// </summary>
     private async Task<object> ExecutePvtHasAncestorToListAsync<TProps>(
         TreeQueryContext<TProps> context,
-        TreeFilter hasAncestorFilter) where TProps : class, new()
+        TreeFilter hasAncestorFilter, CancellationToken cancellationToken = default) where TProps : class, new()
     {
-        var ancestorIds = await FindIdsViaPvtAsync(
-            hasAncestorFilter,
-            scopeRootIds: context.RootObjectId.HasValue ? new[] { context.RootObjectId.Value } : null);
-
+        var ancestorIds = await FindIdsViaPvtAsync(hasAncestorFilter, QueryStart(context), context.MaxDepth ?? 50, cancellationToken);
         if (ancestorIds.Length == 0)
             return new List<TreeRedbObject<TProps>>();
 
-        var optimizedContext = context.Clone();
-        optimizedContext.TreeFilters = new List<TreeFilter>(
-            context.TreeFilters.Where(f => f != hasAncestorFilter));
-        optimizedContext.ParentIds = ancestorIds;
-        // RootObjectId stays as-is; descendants under it are the answer set.
+        var idsString = string.Join(",", ancestorIds.Select(id => id.ToString(CultureInfo.InvariantCulture)));
+        var sql = _sql.Query_GetDescendantIdsFromAncestorsSql(idsString, hasAncestorFilter.MaxDepth ?? 50);
+        var ids = await _context.QueryScalarListAsync<long>(sql, System.Array.Empty<object>(), cancellationToken);
+        if (ids.Count == 0)
+            return new List<TreeRedbObject<TProps>>();
 
-        return await ExecuteTreeToListAsync(optimizedContext);
+        return await ExecuteTreeToListAsync(WithIdsInstead(context, hasAncestorFilter, ids));
+    }
+
+    /// <summary>The nodes the query starts from: its root, or its parents; null for the whole scheme.</summary>
+    private static long[]? QueryStart<TProps>(TreeQueryContext<TProps> context) where TProps : class, new() =>
+        context.RootObjectId.HasValue ? new[] { context.RootObjectId.Value }
+        : context.ParentIds is { Length: > 0 } ? context.ParentIds
+        : null;
+
+    /// <summary>The query without <paramref name="treeFilter"/>, its object id confined to <paramref name="ids"/>.</summary>
+    protected static TreeQueryContext<TProps> WithIdsInstead<TProps>(
+        TreeQueryContext<TProps> context, TreeFilter treeFilter, IReadOnlyCollection<long> ids) where TProps : class, new()
+    {
+        var idsFilter = new InExpression(
+            new redb.Core.Query.QueryExpressions.PropertyInfo("_id", typeof(long), true),
+            ids.Cast<object>().ToList());
+
+        var rewritten = context.Clone();
+        rewritten.TreeFilters = new List<TreeFilter>(context.TreeFilters.Where(f => f != treeFilter));
+        rewritten.Filter = rewritten.Filter != null
+            ? new LogicalExpression(LogicalOperator.And, new FilterExpression[] { rewritten.Filter, idsFilter })
+            : idsFilter;
+        return rewritten;
     }
 
     /// <summary>
@@ -61,7 +82,8 @@ public partial class PostgresTreeQueryProvider
         TreeQueryContext<TProps> context,
         TreeFilter hasDescendantFilter, CancellationToken cancellationToken = default) where TProps : class, new()
     {
-        var descendantIds = await FindIdsViaPvtAsync(hasDescendantFilter, scopeRootIds: null);
+        var descendantIds = await FindIdsViaPvtAsync(hasDescendantFilter, scopeRootIds: null,
+            searchDepth: hasDescendantFilter.MaxDepth ?? 50, cancellationToken);
         if (descendantIds.Length == 0)
             return new List<TreeRedbObject<TProps>>();
 
@@ -95,7 +117,7 @@ public partial class PostgresTreeQueryProvider
     /// via <c>pvt_build_query_sql</c>, then executes it and returns the
     /// matching object ids.
     /// </summary>
-    private async Task<long[]> FindIdsViaPvtAsync(TreeFilter filter, long[]? scopeRootIds, CancellationToken cancellationToken = default)
+    private async Task<long[]> FindIdsViaPvtAsync(TreeFilter filter, long[]? scopeRootIds, int searchDepth, CancellationToken cancellationToken = default)
     {
         if (filter.TargetSchemeId is null || filter.TargetSchemeId.Value == 0)
             return Array.Empty<long>();
@@ -108,7 +130,7 @@ public partial class PostgresTreeQueryProvider
         var treeIdsLiteral = scopeRootIds == null || scopeRootIds.Length == 0
             ? "NULL::bigint[]"
             : "ARRAY[" + string.Join(",", scopeRootIds.Select(id => id.ToString(CultureInfo.InvariantCulture))) + "]::bigint[]";
-        var maxDepth = filter.MaxDepth ?? 50;
+        var maxDepth = searchDepth;
 
         var invocation = "SELECT pvt_build_query_sql("
             + filter.TargetSchemeId.Value.ToString(CultureInfo.InvariantCulture)

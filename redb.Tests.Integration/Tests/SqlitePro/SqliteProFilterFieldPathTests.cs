@@ -7,4 +7,6 @@ namespace redb.Tests.Integration.Tests.SqlitePro;
 public class SqliteProFilterFieldPathTests : FilterFieldPathTestsBase
 {
     public SqliteProFilterFieldPathTests(SqliteProFixture fixture) : base(fixture.Redb) { }
+
+    protected override bool ReadsElementsByIndex => true;
 }

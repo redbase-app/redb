@@ -1,3 +1,4 @@
+#pragma warning disable CS0618 // implements or uses the deprecated object permissions and roles (RedbDeprecation)
 using System;
 
 namespace redb.Core.Models.Configuration
@@ -18,6 +19,9 @@ namespace redb.Core.Models.Configuration
         /// </summary>
         public static RedbServiceConfiguration Development => new RedbServiceConfiguration
         {
+            // A type changed on a local database without raising the scheme version is still migrated
+            DefaultDestructiveSyncAtEqualVersion = true,
+
             // Disable permission checks for convenience
             DefaultCheckPermissionsOnLoad = false,
             DefaultCheckPermissionsOnSave = false,

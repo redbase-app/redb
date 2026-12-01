@@ -62,8 +62,10 @@ namespace redb.Postgres.Extensions
             services.AddScoped<IPermissionProvider, PostgresPermissionProvider>();
             services.AddScoped<IRedbObjectSerializer, SystemTextJsonRedbSerializer>();
             
+            // The user configuration service takes its statements from the dialect
+            services.AddSingleton<Core.Query.ISqlDialect>(_ => new Sql.PostgreSqlDialect(config.StringCollation));
             // Register user configuration service
-            services.AddScoped<Core.Configuration.IUserConfigurationService, Postgres.Configuration.UserConfigurationService>();
+            services.AddScoped<Core.Configuration.IUserConfigurationService, Core.Configuration.UserConfigurationService>();
             
             services.AddScoped<IRedbService, RedbService>();
             
@@ -116,8 +118,10 @@ namespace redb.Postgres.Extensions
             services.AddScoped<IPermissionProvider, PostgresPermissionProvider>();
             services.AddScoped<IRedbObjectSerializer, SystemTextJsonRedbSerializer>();
             
+            // The user configuration service takes its statements from the dialect
+            services.AddSingleton<Core.Query.ISqlDialect>(_ => new Sql.PostgreSqlDialect(config.StringCollation));
             // Register user configuration service
-            services.AddScoped<Core.Configuration.IUserConfigurationService, Postgres.Configuration.UserConfigurationService>();
+            services.AddScoped<Core.Configuration.IUserConfigurationService, Core.Configuration.UserConfigurationService>();
             
             services.AddScoped<IRedbService, RedbService>();
             

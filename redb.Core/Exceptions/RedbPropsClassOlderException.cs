@@ -25,6 +25,12 @@ public class RedbPropsClassOlderException : Exception
     /// <summary>The fields the database has and the class lacks, as paths (<c>HomeAddress.Country</c>).</summary>
     public IReadOnlyList<string> UnknownFields { get; }
 
+    /// <summary>The version of the class this process saved with (<see cref="Attributes.RedbSchemeAttribute.Version"/>).</summary>
+    public int ClassVersion { get; }
+
+    /// <summary>The version of the class the scheme was last synchronised with, as the database records it.</summary>
+    public int StoredVersion { get; }
+
     public RedbPropsClassOlderException(string schemeName, Type propsType, IReadOnlyList<string> unknownFields)
         : base($"Saving objects of scheme '{schemeName}' with the class '{propsType.FullName}' would delete the values of " +
                $"fields this class does not know: {string.Join(", ", unknownFields)}. A newer build of the class wrote them. " +
@@ -33,5 +39,22 @@ public class RedbPropsClassOlderException : Exception
         SchemeName = schemeName;
         PropsType = propsType;
         UnknownFields = unknownFields;
+    }
+
+    /// <summary>
+    /// The scheme was synchronised by a newer version of the class (<see cref="Attributes.RedbSchemeAttribute.Version"/>),
+    /// which may have removed fields or changed their types: a save with this older class would write the old shape over
+    /// the new one, so it is refused as a whole.
+    /// </summary>
+    public RedbPropsClassOlderException(string schemeName, Type propsType, int classVersion, int storedVersion)
+        : base($"Saving objects of scheme '{schemeName}' with the class '{propsType.FullName}' version {classVersion} is refused: " +
+               $"the scheme was synchronised by version {storedVersion} of the class, which may have removed fields or changed " +
+               "their types. Upgrade this process, or do not save these objects from it while old and new builds run side by side.")
+    {
+        SchemeName = schemeName;
+        PropsType = propsType;
+        UnknownFields = [];
+        ClassVersion = classVersion;
+        StoredVersion = storedVersion;
     }
 }

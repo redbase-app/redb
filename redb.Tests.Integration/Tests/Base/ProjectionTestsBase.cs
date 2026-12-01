@@ -71,6 +71,50 @@ public abstract class ProjectionTestsBase : IAsyncLifetime
         rs[0].S.Should().Be("with-id");
     }
 
+    /// <summary>True where the provider reads only the projected props rows (Pro: ProLazyPropsLoader with the
+    /// projected structure ids). Free providers may load whole and cut on the client.</summary>
+    protected virtual bool ReadsOnlyProjectedRows => false;
+
+    /// <summary>
+    /// The projection of <c>new { x.Id, x.Props.S }</c> asks for the structure of S and nothing else, and the read it
+    /// runs brings back only that row: the other fields of the objects it hands to the lambda stay at their defaults.
+    /// A misread of the projected statement once cost a round of measurements (2026-11-24).
+    /// </summary>
+    [Fact]
+    public async Task IdAndPropsField_ReadsOnlyTheProjectedStructure()
+    {
+        if (!ReadsOnlyProjectedRows) return;
+        var scheme = await Redb.SyncSchemeAsync<ProjectionProbeProps>();
+        await Redb.SyncSchemeAsync<ProjectionProbeChildProps>();
+        var sId = scheme.Structures.Single(s => s.Name == "S" && s.IdParent == null).Id;
+        await SeedAsync(new ProjectionProbeProps
+        {
+            S = "only-s", N = 7, D = 1.5m, Flag = true, Tags = ["a"], Nested = new ProjectionProbeNested { City = "C", Zip = 3 }
+        });
+
+        var projected = Redb.Query<ProjectionProbeProps>().Select(x => new { x.Id, x.Props.S });
+        (await projected.ToListAsync()).Should().ContainSingle().Which.S.Should().Be("only-s");
+
+        var asked = (HashSet<long>?)projected.GetType().GetProperty("ProjectedStructureIds")!.GetValue(projected);
+        asked.Should().BeEquivalentTo(new[] { sId }, "the projection asks for the structure of S only");
+
+        // The read the projection runs, on the same settings, with the objects it hands to the lambda kept.
+        var paths = (List<string>?)projected.GetType()
+            .GetField("_projectedFieldPaths", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!
+            .GetValue(projected);
+        var working = ((redb.Core.Query.RedbQueryable<ProjectionProbeProps>)Redb.Query<ProjectionProbeProps>()).CloneForProjection();
+        working.SetProjectedFieldPaths(paths);
+        var read = await working.ToListWithProjectionAsync(asked, skipPropsLoading: true);
+
+        var props = read.Should().ContainSingle().Which.GetPropsDirectly()!;
+        props.S.Should().Be("only-s");
+        props.N.Should().Be(0, "N is not projected, so its row is not read");
+        props.D.Should().BeNull();
+        props.Flag.Should().BeFalse();
+        props.Tags.Should().BeNull();
+        props.Nested.Should().BeNull();
+    }
+
     [Fact]
     public async Task NestedClassField()
     {

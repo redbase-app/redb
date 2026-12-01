@@ -55,7 +55,21 @@ namespace redb.Core.Models.Entities
         /// [RedbTags] at synchronisation when present; direct writes survive sync.
         /// </summary>
         public string? Tags { get; set; }
-        
+
+        /// <summary>
+        /// The previous names of the scheme, oldest first, as a JSON array of strings; NULL when it was never renamed.
+        /// Written by the sync when it applies <see cref="Attributes.RedbSchemeAttribute"/>'s previous names; read by
+        /// the sync to stop a class that predates the rename.
+        /// </summary>
+        public string? RenamedFrom { get; set; }
+
+        /// <summary>
+        /// The version of the Props class the scheme was last synchronised with (<c>_schemes._version</c>,
+        /// <see cref="Attributes.RedbSchemeAttribute.Version"/>); NULL or 0 for a class without one. Written by the sync
+        /// when a class of a higher version synchronises; never lowered.
+        /// </summary>
+        public int? Version { get; set; }
+
         /// <summary>
         /// Scheme type ID (Class, Array, Dictionary, JsonDocument, XDocument).
         /// </summary>

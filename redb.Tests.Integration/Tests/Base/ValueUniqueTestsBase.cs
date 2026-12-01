@@ -1,3 +1,4 @@
+using Microsoft.Extensions.DependencyInjection;
 using redb.Core;
 using redb.Core.Exceptions;
 using redb.Core.Models.Entities;
@@ -21,7 +22,13 @@ public abstract class ValueUniqueTestsBase : IAsyncLifetime
 {
     protected readonly IRedbService Redb;
 
-    protected ValueUniqueTestsBase(IRedbService redb) => Redb = redb;
+    protected readonly IServiceProvider Services;
+
+    protected ValueUniqueTestsBase(IRedbService redb, IServiceProvider services)
+    {
+        Redb = redb;
+        Services = services;
+    }
 
     private static readonly string[] Schemes = ["UniqueOrder", "UniqueInvoice"];
 
@@ -386,26 +393,57 @@ public abstract class ValueUniqueTestsBase : IAsyncLifetime
         await act.Should().ThrowAsync<RedbUniqueKeyDefinitionException>();
     }
 
+    /// <summary>
+    /// The race SaveByUniqueAsync is built for: two callers, each with its own scoped service and connection, upsert one
+    /// key at once. Both answer with the same object and the key has one row: the loser of the creation race retries
+    /// onto the winner's row. Several rounds, so the interleavings vary.
+    /// </summary>
     [Fact]
-    public async Task ConcurrentSaveByUnique_ConvergesOnOneRow()
+    public async Task ConcurrentSaveByUnique_FromTwoScopes_ConvergesOnOneObject()
     {
         await SyncAsync();
+        for (var round = 0; round < 20; round++)
+        {
+            var key = $"RACE-{round}-{Guid.NewGuid():N}";
+            var ids = await Task.WhenAll(SaveInOwnScope(key, "c1"), SaveInOwnScope(key, "c2"));
 
-        // One service instance is single-writer (the captive-singleton guard), so a truly parallel
-        // pair may serialize or one may be refused before the database sees it - either way the
-        // contract is: afterwards exactly one row holds the key.
+            ids[1].Should().Be(ids[0], "both callers upsert the one object of the key");
+            (await RowsOfKeyAsync(key)).Should().Be(1, "one key - one object");
+        }
+
+        async Task<long> SaveInOwnScope(string key, string note)
+        {
+            await using var scope = Services.CreateAsyncScope();
+            return await scope.ServiceProvider.GetRequiredService<IRedbService>().SaveByUniqueAsync(Order(key, note));
+        }
+    }
+
+    /// <summary>
+    /// One service instance is one connection and is not for two threads: a second command entered while the first
+    /// runs is refused (CommandGate). SaveByUniqueAsync is several commands, so the refused caller may interleave
+    /// between the commands of the other and break it too: both may fail. What holds however it interleaves: the key
+    /// has at most one row, and an id returned is an object that is stored.
+    /// </summary>
+    [Fact]
+    public async Task ConcurrentSaveByUnique_OnOneInstance_LeavesAtMostOneObject()
+    {
+        await SyncAsync();
+        var key = $"RACE-ONE-{Guid.NewGuid():N}";
         var results = await Task.WhenAll(Try("c1"), Try("c2"));
-        results.Count(r => r.Id.HasValue).Should().BeGreaterThanOrEqualTo(1);
 
-        (await Redb.Context.ExecuteScalarAsync<long?>(
-            "SELECT COUNT(*) FROM _objects WHERE _value_unique = 'RACE-UP' AND _id_scheme = " +
-            "(SELECT _id FROM _schemes WHERE _name = 'UniqueOrder')"))
-            .Should().Be(1, "however the race interleaves, one key - one object");
+        var rows = await RowsOfKeyAsync(key);
+        rows.Should().BeLessThanOrEqualTo(1, "however the race interleaves, one key - one object");
+        if (results.Any(r => r.Id.HasValue))
+            rows.Should().Be(1, "an id returned is an object that is stored");
 
         async Task<(long? Id, Exception? Error)> Try(string note)
         {
-            try { return (await Redb.SaveByUniqueAsync(Order("RACE-UP", note)), null); }
+            try { return (await Redb.SaveByUniqueAsync(Order(key, note)), null); }
             catch (Exception ex) { return (null, ex); }
         }
     }
+
+    private Task<long?> RowsOfKeyAsync(string key) => Redb.Context.ExecuteScalarAsync<long?>(
+        $"SELECT COUNT(*) FROM _objects WHERE _value_unique = '{key}' AND _id_scheme = " +
+        "(SELECT _id FROM _schemes WHERE _name = 'UniqueOrder')");
 }

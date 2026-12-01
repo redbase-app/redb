@@ -2,6 +2,7 @@ using Microsoft.Extensions.DependencyInjection;
 using redb.Core.Extensions;
 using redb.Core.Pro.Extensions;
 using redb.MSSql.Pro.Extensions;
+using redb.Tests.Integration.Fixtures;
 using redb.Tests.Integration.Tests.Base;
 
 namespace redb.Tests.Integration.Tests.MsSqlPro;
@@ -14,10 +15,12 @@ namespace redb.Tests.Integration.Tests.MsSqlPro;
 /// </summary>
 public class MsSqlProSchemaUpgradeTests : redb.Tests.Integration.Tests.MsSql.MsSqlSchemaUpgradeTests
 {
-    protected override string DatabaseName => "redb_upgrade_pro";
-    protected override string FreshDatabaseName => "redb_upgrade_pro_fresh";
-    protected override string RestrictedLogin => "redb_noddl_pro";
-    protected override string ContainedDatabaseName => "redb_upgrade_pro_contained";
+    public MsSqlProSchemaUpgradeTests(SchemaUpgradeCleanup cleanup) : base(cleanup) { }
+
+    protected override string DatabaseName => $"redb_upgrade_pro_{RunSuffix}";
+    protected override string FreshDatabaseName => $"redb_upgrade_pro_fresh_{RunSuffix}";
+    protected override string RestrictedLogin => $"redb_noddl_pro_{RunSuffix}";
+    protected override string ContainedDatabaseName => $"redb_upgrade_pro_contained_{RunSuffix}";
 
     protected override void AddRedbServices(IServiceCollection services, Action<RedbOptionsBuilder> configure)
         => services.AddRedbPro(configure);

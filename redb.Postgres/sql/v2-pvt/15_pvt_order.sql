@@ -105,6 +105,42 @@ END;
 $BODY$;
 
 
+-- ---------- internal helper: place of NULL of one sort key -------------
+-- LINQ puts null first ascending and last descending, and so do Pro, SQL
+-- Server and SQLite; PostgreSQL does the opposite unless told (v0.7.28:
+-- the module left it to PostgreSQL, so Free PostgreSQL alone put objects
+-- without a value last ascending). An explicit "nulls" of the entry wins.
+-- A base column of the object (kind = base) is never NULL and keeps the
+-- bare direction, as in Pro: NULLS FIRST on an ascending key would stop
+-- PostgreSQL from reading the order off its index (a page by _id).
+CREATE OR REPLACE FUNCTION _pvt_order_nulls(
+    p_elem   jsonb,
+    p_fields jsonb,
+    p_dir    text
+)
+RETURNS text
+LANGUAGE plpgsql
+STABLE
+AS $BODY$
+DECLARE
+    v_nulls text := lower(COALESCE(p_elem->>'nulls', ''));
+    v_field text;
+BEGIN
+    IF v_nulls = 'first' THEN RETURN ' NULLS FIRST'; END IF;
+    IF v_nulls = 'last'  THEN RETURN ' NULLS LAST';  END IF;
+
+    IF NOT (p_elem ? '$expr') THEN
+        v_field := COALESCE(p_elem->>'field', p_elem->>'field_path');
+        IF p_fields -> v_field ->> 'kind' = 'base' THEN
+            RETURN '';
+        END IF;
+    END IF;
+
+    RETURN CASE WHEN p_dir = 'desc' THEN ' NULLS LAST' ELSE ' NULLS FIRST' END;
+END;
+$BODY$;
+
+
 -- ---------- pvt_build_distinct_on_select ------------------------------
 -- Render a "DISTINCT ON (expr1, expr2) " SELECT-list prefix from a JSON
 -- array of {field|$expr} entries. Returns the empty string when
@@ -153,7 +189,6 @@ DECLARE
     elem  jsonb;
     oel   jsonb;
     dir   text;
-    nulls text;
     parts text[] := ARRAY[]::text[];
     v_col text;
     v_keys text[] := ARRAY[]::text[];
@@ -171,16 +206,12 @@ BEGIN
        AND jsonb_array_length(p_distinct_on) > 0 THEN
         FOR elem IN SELECT value FROM jsonb_array_elements(p_distinct_on) LOOP
             v_col := _pvt_compile_order_col(elem, p_fields, p_base_prefix);
-            v_key_part := v_col || ' ASC';
+            v_key_part := v_col || ' ASC' || _pvt_order_nulls(elem, p_fields, 'asc');
             IF p_order IS NOT NULL AND jsonb_typeof(p_order) = 'array' THEN
                 FOR oel IN SELECT value FROM jsonb_array_elements(p_order) LOOP
                     IF _pvt_compile_order_col(oel, p_fields, p_base_prefix) = v_col THEN
                         dir   := lower(COALESCE(oel->>'dir', oel->>'direction', 'asc'));
-                        nulls := lower(COALESCE(oel->>'nulls', ''));
-                        v_key_part := v_col || ' ' || upper(dir)
-                            || CASE WHEN nulls = 'first' THEN ' NULLS FIRST'
-                                    WHEN nulls = 'last'  THEN ' NULLS LAST'
-                                    ELSE '' END;
+                        v_key_part := v_col || ' ' || upper(dir) || _pvt_order_nulls(oel, p_fields, dir);
                         EXIT;
                     END IF;
                 END LOOP;
@@ -200,7 +231,6 @@ BEGIN
 
     FOR elem IN SELECT value FROM jsonb_array_elements(p_order) LOOP
         dir   := lower(COALESCE(elem->>'dir', elem->>'direction', 'asc'));
-        nulls := lower(COALESCE(elem->>'nulls', ''));
 
         IF dir NOT IN ('asc', 'desc') THEN
             RAISE EXCEPTION 'pvt_build_order_conditions: invalid direction "%" (asc|desc only)', dir;
@@ -211,15 +241,7 @@ BEGIN
             CONTINUE;   -- already at the head as a DISTINCT ON key
         END IF;
 
-        parts := parts || (
-            v_col
-            || ' ' || upper(dir)
-            || CASE
-                WHEN nulls = 'first' THEN ' NULLS FIRST'
-                WHEN nulls = 'last'  THEN ' NULLS LAST'
-                ELSE ''
-               END
-        );
+        parts := parts || (v_col || ' ' || upper(dir) || _pvt_order_nulls(elem, p_fields, dir));
     END LOOP;
 
     RETURN E'\nORDER BY ' || array_to_string(parts, ', ');

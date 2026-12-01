@@ -279,6 +279,10 @@ BEGIN
 END;
 GO
 
+-- Disabled, as on PostgreSQL: the save path does not rely on it, and the bulk copy fires triggers (module 0.2.41).
+ALTER TABLE [dbo].[_objects] DISABLE TRIGGER [tr_auto_create_node_permissions];
+GO
+
 -- =============================================================================
 -- Function: check_user_permission
 -- Purpose: Quick check if user has specific permission on object.

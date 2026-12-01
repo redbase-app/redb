@@ -84,18 +84,16 @@ public sealed class MssqlProvider : IDataProvider, IParallelImportProvider
             // _types is kept: the built-in types of this build; ImportService adds only the file's types the target lacks.
         };
 
-        // Disable triggers and FK checks before truncation.
+        // Disable triggers and FK checks before truncation. Only the triggers that are on, and only those back on after:
+        // the schema keeps some off (tr_auto_create_node_permissions), and ENABLE TRIGGER ALL switched them on.
         await using (var cmd = new SqlCommand(
             "EXEC sp_MSforeachtable 'ALTER TABLE ? NOCHECK CONSTRAINT ALL'", _connection, _transaction))
         {
             await cmd.ExecuteNonQueryAsync(ct);
         }
 
-        await using (var cmd = new SqlCommand(
-            "EXEC sp_MSforeachtable 'ALTER TABLE ? DISABLE TRIGGER ALL'", _connection, _transaction))
-        {
-            await cmd.ExecuteNonQueryAsync(ct);
-        }
+        var enabledTriggers = await ReadEnabledTriggersAsync(ct);
+        await SetTriggersAsync(enabledTriggers, enable: false, ct);
 
         foreach (var table in tables)
         {
@@ -115,12 +113,8 @@ public sealed class MssqlProvider : IDataProvider, IParallelImportProvider
             await cmd.ExecuteNonQueryAsync(ct);
         }
 
-        // Re-enable triggers and FK checks.
-        await using (var cmd = new SqlCommand(
-            "EXEC sp_MSforeachtable 'ALTER TABLE ? ENABLE TRIGGER ALL'", _connection, _transaction))
-        {
-            await cmd.ExecuteNonQueryAsync(ct);
-        }
+        // Re-enable the triggers that were on, and the FK checks.
+        await SetTriggersAsync(enabledTriggers, enable: true, ct);
 
         await using (var cmd = new SqlCommand(
             "EXEC sp_MSforeachtable 'ALTER TABLE ? CHECK CONSTRAINT ALL'", _connection, _transaction))
@@ -158,9 +152,30 @@ public sealed class MssqlProvider : IDataProvider, IParallelImportProvider
             "EXEC sp_MSforeachtable 'ALTER TABLE ? NOCHECK CONSTRAINT ALL'", _connection, _transaction) { CommandTimeout = 0 };
         await cmd1.ExecuteNonQueryAsync(ct);
 
-        await using var cmd2 = new SqlCommand(
-            "EXEC sp_MSforeachtable 'ALTER TABLE ? DISABLE TRIGGER ALL'", _connection, _transaction) { CommandTimeout = 0 };
-        await cmd2.ExecuteNonQueryAsync(ct);
+        // The triggers that are on are written down before they go off, in a table of the database: a parallel load
+        // that dies half-way leaves them off, and the next run must still know which to turn on again. A trigger the
+        // schema keeps off is not on the list and stays off.
+        await using (var remember = new SqlCommand($"""
+            IF OBJECT_ID(N'dbo.{DisabledTriggersTable}', N'U') IS NULL
+                CREATE TABLE dbo.{DisabledTriggersTable} (table_name sysname NOT NULL, trigger_name sysname NOT NULL,
+                    CONSTRAINT PK_{DisabledTriggersTable} PRIMARY KEY (table_name, trigger_name));
+            """, _connection, _transaction))
+        {
+            await remember.ExecuteNonQueryAsync(ct);
+        }
+
+        var enabled = await ReadEnabledTriggersAsync(ct);
+        foreach (var (table, trigger) in enabled)
+        {
+            await using var insert = new SqlCommand($"""
+                IF NOT EXISTS (SELECT 1 FROM dbo.{DisabledTriggersTable} WHERE table_name = @table AND trigger_name = @trigger)
+                    INSERT INTO dbo.{DisabledTriggersTable} (table_name, trigger_name) VALUES (@table, @trigger)
+                """, _connection, _transaction);
+            insert.Parameters.AddWithValue("@table", table);
+            insert.Parameters.AddWithValue("@trigger", trigger);
+            await insert.ExecuteNonQueryAsync(ct);
+        }
+        await SetTriggersAsync(enabled, enable: false, ct);
     }
 
     /// <inheritdoc />
@@ -168,21 +183,45 @@ public sealed class MssqlProvider : IDataProvider, IParallelImportProvider
     {
         if (_connection is null) return;
 
-        await using var cmd1 = new SqlCommand(
-            "EXEC sp_MSforeachtable 'ALTER TABLE ? ENABLE TRIGGER ALL'", _connection, _transaction) { CommandTimeout = 0 };
-        await cmd1.ExecuteNonQueryAsync(ct);
+        // Exactly the triggers DisableConstraintsAsync turned off, this run's or a dead run's.
+        var disabled = new List<(string Table, string Trigger)>();
+        await using (var read = new SqlCommand($"""
+            IF OBJECT_ID(N'dbo.{DisabledTriggersTable}', N'U') IS NOT NULL
+                SELECT table_name, trigger_name FROM dbo.{DisabledTriggersTable}
+            """, _connection, _transaction))
+        await using (var reader = await read.ExecuteReaderAsync(ct))
+        {
+            while (await reader.ReadAsync(ct))
+                disabled.Add((reader.GetString(0), reader.GetString(1)));
+        }
+        await SetTriggersAsync(disabled, enable: true, ct);
+        await using (var drop = new SqlCommand(
+            $"IF OBJECT_ID(N'dbo.{DisabledTriggersTable}', N'U') IS NOT NULL DROP TABLE dbo.{DisabledTriggersTable}",
+            _connection, _transaction))
+        {
+            await drop.ExecuteNonQueryAsync(ct);
+        }
 
         await using var cmd2 = new SqlCommand(
             "EXEC sp_MSforeachtable 'ALTER TABLE ? WITH CHECK CHECK CONSTRAINT ALL'", _connection, _transaction) { CommandTimeout = 0 };
         await cmd2.ExecuteNonQueryAsync(ct);
     }
 
+    /// <summary>
+    /// Options of every bulk load: the rows land exactly as the writer gives them. KeepIdentity keeps a written key
+    /// in an IDENTITY column instead of a generated one, KeepNulls keeps a written null instead of the column's
+    /// default. Constraint checks and triggers stay off on purpose: an import turns both off for the load and checks
+    /// every constraint in one pass afterwards (<see cref="EnableConstraintsAsync"/>), and a flat export adds its
+    /// foreign keys after the rows. No table lock: parallel workers load the same table at once.
+    /// </summary>
+    private const SqlBulkCopyOptions BulkCopyOptions = SqlBulkCopyOptions.KeepIdentity | SqlBulkCopyOptions.KeepNulls;
+
     /// <inheritdoc />
     public async Task BulkInsertAsync(string tableName, System.Data.DataTable data, CancellationToken ct = default)
     {
         if (_connection is null || data.Rows.Count == 0) return;
 
-        using var bulkCopy = new SqlBulkCopy(_connection, SqlBulkCopyOptions.Default, _transaction)
+        using var bulkCopy = new SqlBulkCopy(_connection, BulkCopyOptions, _transaction)
         {
             DestinationTableName = tableName,
             BatchSize = 5000,
@@ -299,6 +338,35 @@ public sealed class MssqlProvider : IDataProvider, IParallelImportProvider
     public bool BuildsIndexesOfOneTableConcurrently => false;
 
     private static string QuoteIdentifier(string identifier) => "[" + identifier.Replace("]", "]]") + "]";
+
+    /// <summary>The triggers an import turned off, kept until it turns them on again (see <see cref="DisableConstraintsAsync"/>).</summary>
+    private const string DisabledTriggersTable = "_import_disabled_triggers";
+
+    /// <summary>The table triggers of dbo that are on, as (table, trigger).</summary>
+    private async Task<List<(string Table, string Trigger)>> ReadEnabledTriggersAsync(CancellationToken ct)
+    {
+        var triggers = new List<(string Table, string Trigger)>();
+        await using var read = new SqlCommand("""
+            SELECT OBJECT_NAME(parent_id), name FROM sys.triggers
+            WHERE parent_class = 1 AND is_disabled = 0 AND OBJECT_SCHEMA_NAME(parent_id) = 'dbo'
+            ORDER BY 1, 2
+            """, _connection, _transaction);
+        await using var reader = await read.ExecuteReaderAsync(ct);
+        while (await reader.ReadAsync(ct))
+            triggers.Add((reader.GetString(0), reader.GetString(1)));
+        return triggers;
+    }
+
+    private async Task SetTriggersAsync(IEnumerable<(string Table, string Trigger)> triggers, bool enable, CancellationToken ct)
+    {
+        foreach (var (table, trigger) in triggers)
+        {
+            await using var cmd = new SqlCommand(
+                $"ALTER TABLE [dbo].{QuoteIdentifier(table)} {(enable ? "ENABLE" : "DISABLE")} TRIGGER {QuoteIdentifier(trigger)}",
+                _connection, _transaction) { CommandTimeout = 0 };
+            await cmd.ExecuteNonQueryAsync(ct);
+        }
+    }
 
     /// <inheritdoc />
     public async ValueTask DisposeAsync()

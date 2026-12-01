@@ -18,6 +18,9 @@ a record is not lost when the worker stops in the middle.
 The module is a package (`.tpkg`) that a Tsak worker loads from its `modules/` folder; there is no `Main`
 to run.
 
+The project targets net10.0, the framework of the Tsak worker that loads it:
+a module built for net11.0 does not load in that worker.
+
 ## Layout
 
 | Path | What |
@@ -68,7 +71,7 @@ its own timer, topic and consumer group, so it never reads what the XML routes r
 
 The difference to notice: the running total is C# state of the route builder (a dictionary per customer),
 which markup has no place for, and the record key header is the constant `KafkaHeaders.Key` instead of the text
-`redbKafka.Key`. The totals are those of the partitions this worker reads; with several workers each one sums
+`CamelKafkaKey`. The totals are those of the partitions this worker reads; with several workers each one sums
 its own customers.
 
 ## Change it

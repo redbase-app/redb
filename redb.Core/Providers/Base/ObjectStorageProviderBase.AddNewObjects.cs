@@ -107,23 +107,29 @@ namespace redb.Core.Providers.Base
                 await CollectAllObjectsRecursively(obj, objectsToSave, processedObjectIds, seenInstances, referenceStubs);
             }
             await ResolveReferenceHashesAsync(referenceStubs, cancellationToken);
+            await EnsureNoHeldShapesAsync(objectsToSave, cancellationToken);
+
+            // A referenced object that already carries an id may be one saved before, by the very instance that was
+            // saved (its props loaded, so the collector takes it). The batch save tells such objects from new ones by
+            // asking the database; the bulk insert inserted them again and failed on the primary key of _objects. A
+            // saved one is a reference here: its referrer writes its id, its own row and values stay as they are.
+            var passedIn = new HashSet<object>(objectsList, ReferenceEqualityComparer.Instance);
+            var referencedIds = objectsToSave.Where(o => o.Id != 0 && !passedIn.Contains(o)).Select(o => o.Id).Distinct().ToArray();
+            if (referencedIds.Length > 0)
+            {
+                var saved = (await _context.QueryScalarListAsync<long>(
+                    Sql.ObjectStorage_SelectExistingIds(), new object[] { referencedIds }, cancellationToken)).ToHashSet();
+                if (saved.Count > 0)
+                    objectsToSave.RemoveAll(o => !passedIn.Contains(o) && saved.Contains(o.Id));
+            }
 
 
             // STEP 3: Assign IDs to all objects without ID (via GetNextKey)
 
             await AssignMissingIds(objectsToSave, user, cancellationToken);
 
-            // Set ParentId for nested objects after ID assignment
-            var mainObjectIds = objectsList.Select(o => o.Id).ToHashSet();
-            foreach (var obj in objectsToSave)
-            {
-                if (!mainObjectIds.Contains(obj.Id))
-                {
-                    // This is a nested object - set ParentId = main object ID
-                    obj.ParentId = objectsList.First().Id;
-
-                }
-            }
+            // A nested object keeps the ParentId it carries, as in SaveAsync: a reference is not a place in the tree.
+            // The bulk insert used to put every nested new object under the first object it was given.
 
             // Hashes are final only once ids and parents are set: a parent hashes "id:hash" of every reference, and
             // an object created here was still id 0 above. Children before parents across the graph, as the batch
@@ -218,6 +224,7 @@ namespace redb.Core.Providers.Base
             // 2. BULK INSERT values (with topological sort for FK constraint)
             if (valuesList.Count > 0)
             {
+                await AssignValueIdsAsync(valuesList, [], cancellationToken);
                 var sortedValues = ValuesTopologicalSort.SortByFkDependency(valuesList);
                 await _context.Bulk.BulkInsertValuesAsync(sortedValues, cancellationToken);
             }

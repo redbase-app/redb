@@ -6,5 +6,5 @@ namespace redb.Tests.Integration.Tests.MsSql;
 [Collection("MsSql")]
 public class MsSqlValueUniqueTests : ValueUniqueTestsBase
 {
-    public MsSqlValueUniqueTests(MsSqlFixture fixture) : base(fixture.Redb) { }
+    public MsSqlValueUniqueTests(MsSqlFixture fixture) : base(fixture.Redb, fixture.ServiceProvider) { }
 }

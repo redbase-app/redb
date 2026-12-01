@@ -74,7 +74,10 @@ public interface IRedbSaveInterceptor
 /// <summary>What a hard delete is about to remove.</summary>
 public sealed class RedbDeletingContext
 {
-    /// <summary>Ids the caller asked to delete (the intent).</summary>
+    /// <summary>
+    /// Ids the caller asked to delete (the intent). For DeleteSubtreeAsync: the start object and every descendant it
+    /// collected.
+    /// </summary>
     public required IReadOnlyList<long> ObjectIds { get; init; }
 
     /// <summary>
@@ -95,7 +98,10 @@ public sealed class RedbDeletedContext
 
     public required IRedbUser EffectiveUser { get; init; }
 
-    /// <summary>Rows the delete statement reported removed (cascades not included).</summary>
+    /// <summary>
+    /// The objects of <see cref="ObjectIds"/> this call deleted (cascades not included); for DeleteSubtreeAsync, the
+    /// objects of the subtree it deleted.
+    /// </summary>
     public required int DeletedCount { get; init; }
 }
 

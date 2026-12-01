@@ -10,6 +10,7 @@ namespace redb.Core.Providers
     /// Provider for user role management.
     /// Provides CRUD operations for roles and user-role relationship management.
     /// </summary>
+    [System.Obsolete(RedbDeprecation.PermissionsAndRoles)]
     public interface IRoleProvider
     {
         // === ROLE CRUD ===

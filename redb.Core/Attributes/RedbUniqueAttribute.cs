@@ -14,8 +14,8 @@ namespace redb.Core.Attributes
     /// <c>double</c>/<c>float</c>, <c>decimal</c>, <c>DateTime</c>/<c>DateTimeOffset</c>/
     /// <c>DateOnly</c>, <c>byte[]</c> and their nullable forms — of the Props class or of a nested
     /// class reached without crossing a collection (S2); and on a whole nested class, array or
-    /// dictionary property, where the key is the SUBTREE content (S1). Not on enums (stored as
-    /// list-item references, no canonical value form), single <c>RedbObject</c> references, or
+    /// dictionary property, where the key is the SUBTREE content (S1). Not on enums (stored as their
+    /// name in text, not a key type), single <c>RedbObject</c> references, or
     /// members of collection ELEMENTS — element rows share one structure across every element of
     /// every object. Scheme synchronisation rejects a misplaced attribute with
     /// <see cref="Exceptions.RedbUniqueKeyDefinitionException"/>.

@@ -153,7 +153,7 @@ if (!app.Environment.IsDevelopment())
 app.UseAuthentication();
 app.UseAuthorization();
 app.UseAntiforgery();
-// UseStaticFiles rather than MapStaticAssets: the same code for .NET 8, 9 and 10.
+// UseStaticFiles rather than MapStaticAssets: the same code for .NET 10 and 11.
 app.UseStaticFiles();
 
 // --- Sign-in and sign-out ---

@@ -13,12 +13,11 @@ using redb.Tests.Integration.Models;
 namespace redb.Tests.Integration.Tests.Sqlite;
 
 /// <summary>
-/// <c>redb init -p sqlite</c> (<c>Program.InitSchemaAsync</c>) leaves a file the export schema check and the SQLite
+/// <c>redb init -p sqlite</c> (<see cref="SchemaInitService"/>) leaves a file the export schema check and the SQLite
 /// service both take as current: stamped as the service stamps a file it creates (<c>PRAGMA user_version</c>, one
 /// <c>_schema_compat</c> row), and with the schema of this build, so the first service start changes nothing in it. The
 /// schema script alone left the file at version 0, and the documented create, init, import was refused.
 /// </summary>
-[Collection("Console output")]
 public class SqliteSchemaInitTests : IAsyncLifetime
 {
     private readonly List<string> _databases = [];
@@ -41,7 +40,7 @@ public class SqliteSchemaInitTests : IAsyncLifetime
     {
         var cs = NewDatabase("init");
 
-        (await global::redb.CLI.Program.InitSchemaAsync(cs, "sqlite", verbose: false, CancellationToken.None)).Should().Be(0);
+        await SchemaInitService.InitializeAsync("sqlite", cs);
 
         (await ScalarAsync(cs, "PRAGMA user_version")).Should().Be(global::redb.SQLite.RedbService.SchemaVersion.ToString());
         (await ScalarAsync(cs, "SELECT COUNT(*) FROM _schema_compat")).Should().Be("1");
@@ -51,8 +50,9 @@ public class SqliteSchemaInitTests : IAsyncLifetime
     public async Task AFileMadeByInit_IsTheCurrentSchema_TheFirstServiceStartChangesNothing()
     {
         var cs = NewDatabase("init");
-        (await global::redb.CLI.Program.InitSchemaAsync(cs, "sqlite", verbose: false, CancellationToken.None)).Should().Be(0);
+        await SchemaInitService.InitializeAsync("sqlite", cs);
         var before = await SchemaAsync(cs);
+        before.Should().Contain(l => l.Contains("_renamed_from"), "precondition: the newest columns are in the script");
 
         await using (var provider = Build(cs))
             await provider.GetRequiredService<IRedbService>().InitializeAsync(typeof(ExportService).Assembly);
@@ -80,7 +80,7 @@ public class SqliteSchemaInitTests : IAsyncLifetime
         }
 
         var target = NewDatabase("dst");
-        (await global::redb.CLI.Program.InitSchemaAsync(target, "sqlite", verbose: false, CancellationToken.None)).Should().Be(0);
+        await SchemaInitService.InitializeAsync("sqlite", target);
         await using (var provider = ProviderFactory.Create("sqlite"))
         {
             await provider.OpenAsync(target);
@@ -94,7 +94,7 @@ public class SqliteSchemaInitTests : IAsyncLifetime
     public async Task InitOnAnExistingFile_KeepsItsDataAndStamp()
     {
         var cs = NewDatabase("again");
-        (await global::redb.CLI.Program.InitSchemaAsync(cs, "sqlite", verbose: false, CancellationToken.None)).Should().Be(0);
+        await SchemaInitService.InitializeAsync("sqlite", cs);
         await using (var provider = Build(cs))
         {
             var redb = provider.GetRequiredService<IRedbService>();
@@ -104,7 +104,7 @@ public class SqliteSchemaInitTests : IAsyncLifetime
         }
         var before = await SchemaAsync(cs);
 
-        (await global::redb.CLI.Program.InitSchemaAsync(cs, "sqlite", verbose: false, CancellationToken.None)).Should().Be(0);
+        await SchemaInitService.InitializeAsync("sqlite", cs);
 
         (await SchemaAsync(cs)).Should().Equal(before);
         (await ScalarAsync(cs, "SELECT COUNT(*) FROM _objects WHERE _name = 'kept'")).Should().Be("1");

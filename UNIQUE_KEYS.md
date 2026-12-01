@@ -136,7 +136,7 @@ insert where a misplaced key would silently never fire:
 
 - a property inside an **element** of a collection of classes: every element of every object
   shares one structure, so uniqueness would degenerate to one value across all elements;
-- enums (stored as list-item references, no canonical value form) and other non-scalar,
+- enums (stored as their name in text, not a key type) and other non-scalar,
   non-subtree types;
 - `Scope` anywhere but on a collection property.
 

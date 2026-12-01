@@ -5,6 +5,7 @@ using redb.Core;
 using redb.Core.Extensions;
 using redb.Core.Interception;
 using redb.Core.Models.Configuration;
+using redb.Core.Models.Entities;
 using redb.Tests.Integration.Helpers;
 using redb.Tests.Integration.Models;
 
@@ -35,7 +36,7 @@ public abstract class SaveInterceptorTestsBase
     private static async Task CleanupNameAsync(IRedbService redb, string name)
         => await redb.Context.ExecuteAsync($"DELETE FROM _objects WHERE _name = '{name}'");
 
-    private ServiceProvider Build(RecordingInterceptor recorder)
+    private ServiceProvider Build(RecordingInterceptor recorder, bool propsCache = false)
     {
         var cs = new ConfigurationBuilder().AddJsonFile("appsettings.json").Build()
             .GetConnectionString(ConnectionStringName)!;
@@ -48,8 +49,8 @@ public abstract class SaveInterceptorTestsBase
             options.Configure(c =>
             {
                 c.PropsSaveStrategy = Strategy;
-                c.EnablePropsCache = false;
-                c.CacheDomain = "save-interceptor";
+                c.EnablePropsCache = propsCache;
+                c.CacheDomain = propsCache ? $"save-interceptor-cache-{Guid.NewGuid():N}" : "save-interceptor";
             });
         });
         return services.BuildServiceProvider();
@@ -214,6 +215,82 @@ public abstract class SaveInterceptorTestsBase
         var count = await redb.Context.ExecuteScalarAsync<long>(
             $"SELECT COUNT(*) FROM _objects WHERE _id = {obj.id}");
         count.Should().Be(0, "Deleted runs after the SQL - the row is gone whatever the interceptor throws");
+    }
+
+    /// <summary>A root, two children, a grandchild under the first child: four objects, ids in walk order.</summary>
+    private static async Task<long[]> SeedSubtreeAsync(IRedbService redb, string name)
+    {
+        await redb.SyncSchemeAsync<SimpleProps>();
+        await CleanupNameAsync(redb, name);
+        var root = new TreeRedbObject<SimpleProps> { name = name, Props = new SimpleProps { Title = name } };
+        root.id = await redb.SaveAsync(root);
+        var a = new TreeRedbObject<SimpleProps> { name = name, Props = new SimpleProps { Title = name, Count = 1 } };
+        a.id = await redb.CreateChildAsync(a, root);
+        var b = new TreeRedbObject<SimpleProps> { name = name, Props = new SimpleProps { Title = name, Count = 2 } };
+        b.id = await redb.CreateChildAsync(b, root);
+        var g = new TreeRedbObject<SimpleProps> { name = name, Props = new SimpleProps { Title = name, Count = 3 } };
+        g.id = await redb.CreateChildAsync(g, a);
+        return [root.id, a.id, b.id, g.id];
+    }
+
+    /// <summary>
+    /// DeleteSubtreeAsync runs the delete interceptors as DeleteAsync does: one DeletingAsync before and one DeletedAsync
+    /// after, with the whole subtree it collected and the count of what it deleted. It used to run none.
+    /// </summary>
+    [Fact]
+    public async Task DeleteSubtree_FiresDeletingAndDeleted_WithTheWholeSubtree()
+    {
+        var recorder = new RecordingInterceptor();
+        await using var sp = Build(recorder);
+        var redb = sp.GetRequiredService<IRedbService>();
+        var ids = await SeedSubtreeAsync(redb, "interceptor-subtree");
+        recorder.Order.Clear();
+
+        var deleted = await redb.DeleteSubtreeAsync(new RedbObject { id = ids[0] });
+
+        deleted.Should().Be(4);
+        recorder.Order.Should().Equal("deleting", "deleted");
+        recorder.DeletingContexts.Should().ContainSingle().Which.ObjectIds.Should().BeEquivalentTo(ids);
+        var done = recorder.DeletedContexts.Should().ContainSingle().Subject;
+        done.ObjectIds.Should().BeEquivalentTo(ids);
+        done.DeletedCount.Should().Be(4);
+    }
+
+    [Fact]
+    public async Task ThrowInDeleting_CancelsTheSubtreeDelete()
+    {
+        var recorder = new RecordingInterceptor { ThrowInDeleting = true };
+        await using var sp = Build(recorder);
+        var redb = sp.GetRequiredService<IRedbService>();
+        var ids = await SeedSubtreeAsync(redb, "interceptor-subtree-veto");
+
+        var act = async () => await redb.DeleteSubtreeAsync(new RedbObject { id = ids[0] });
+        await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("*deleting-veto*");
+
+        var count = await redb.Context.ExecuteScalarAsync<long>(
+            "SELECT COUNT(*) FROM _objects WHERE _name = 'interceptor-subtree-veto'");
+        count.Should().Be(4, "Deleting runs before the SQL - the subtree must survive the veto");
+        recorder.DeletedContexts.Should().BeEmpty();
+    }
+
+    /// <summary>DeleteSubtreeAsync removes every object it deleted from the Props cache, as DeleteAsync does.</summary>
+    [Fact]
+    public async Task DeleteSubtree_RemovesTheSubtreeFromThePropsCache()
+    {
+        var recorder = new RecordingInterceptor();
+        await using var sp = Build(recorder, propsCache: true);
+        var redb = sp.GetRequiredService<IRedbService>();
+        await redb.InitializeAsync(ensureCreated: true); // creates the Props cache of the domain
+        var ids = await SeedSubtreeAsync(redb, "interceptor-subtree-cache");
+        var cache = ((RedbServiceBase)redb).PropsCache;
+        foreach (var id in ids)
+            cache.Set((await redb.LoadAsync<SimpleProps>(id))!);
+        cache.GetWithoutHashValidation<SimpleProps>(ids[3]).Should().NotBeNull("precondition: the grandchild is cached");
+
+        await redb.DeleteSubtreeAsync(new RedbObject { id = ids[0] });
+
+        foreach (var id in ids)
+            cache.GetWithoutHashValidation<SimpleProps>(id).Should().BeNull("object {0} was deleted", id);
     }
 
     [Fact]

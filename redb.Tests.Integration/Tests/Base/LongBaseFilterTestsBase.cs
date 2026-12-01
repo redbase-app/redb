@@ -26,53 +26,53 @@ public abstract class LongBaseFilterTestsBase
     [Fact]
     public async Task ParentIdInHundredsOfIds_WithAPropsFilter_ReturnsOnlyTheirChildren()
     {
-        await Redb.SyncSchemeAsync<SimpleProps>();
+        await Redb.SyncSchemeAsync<NullComparisonProps>();
         var tag = "lbf-" + Guid.NewGuid().ToString("N")[..8];
 
         // Parents, and one more root whose children are not asked for.
         var roots = Enumerable.Range(0, Parents + 1)
-            .Select(i => (IRedbObject)new RedbObject<SimpleProps> { name = $"{tag}-p{i}", Props = new SimpleProps { Title = tag } })
+            .Select(i => (IRedbObject)new RedbObject<NullComparisonProps> { name = $"{tag}-p{i}", Props = new NullComparisonProps { Tag = tag } })
             .ToList();
         var rootIds = await Redb.SaveAsync(roots);
         var listed = rootIds.Take(Parents).ToList();
         var other = rootIds[^1];
 
         // One child per listed parent, every third without a value for N; ten children of the other root.
-        var children = listed.Select((pid, i) => (IRedbObject)new RedbObject<SimpleProps>
+        var children = listed.Select((pid, i) => (IRedbObject)new RedbObject<NullComparisonProps>
             {
                 name = $"{tag}-c{i}", parent_id = pid,
-                Props = new SimpleProps { Title = tag, OptionalNumber = i % 3 == 0 ? null : i % 4 }
+                Props = new NullComparisonProps { Tag = tag, N = i % 3 == 0 ? null : i % 4 }
             })
-            .Concat(Enumerable.Range(0, 10).Select(i => (IRedbObject)new RedbObject<SimpleProps>
+            .Concat(Enumerable.Range(0, 10).Select(i => (IRedbObject)new RedbObject<NullComparisonProps>
             {
-                name = $"{tag}-o{i}", parent_id = other, Props = new SimpleProps { Title = tag, OptionalNumber = 1 }
+                name = $"{tag}-o{i}", parent_id = other, Props = new NullComparisonProps { Tag = tag, N = 1 }
             }))
             .ToList();
         await Redb.SaveAsync(children);
         var withValue = Enumerable.Range(0, Parents).Count(i => i % 3 != 0);
 
-        IRedbQueryable<SimpleProps> Query() => Redb.Query<SimpleProps>()
+        IRedbQueryable<NullComparisonProps> Query() => Redb.Query<NullComparisonProps>()
             .WhereRedb(o => o.ParentId != null && listed.Contains(o.ParentId.Value))
-            .Where(p => p.Title == tag);
+            .Where(p => p.Tag == tag);
 
         (await Query().CountAsync()).Should().Be(Parents, "the children of the listed parents, not every object of the tag");
         (await Query().ToListAsync()).Should().HaveCount(Parents);
-        (await Query().Where(p => p.OptionalNumber != null).CountAsync()).Should().Be(withValue);
+        (await Query().Where(p => p.N != null).CountAsync()).Should().Be(withValue);
 
-        var groups = await Query().GroupBy(p => p.OptionalNumber).SelectAsync(g => new { g.Key, Count = Agg.Count(g) });
+        var groups = await Query().GroupBy(p => p.N).SelectAsync(g => new { g.Key, Count = Agg.Count(g) });
         groups.Sum(g => g.Count).Should().Be(Parents, "the groups cover the listed parents' children only");
 
-        var sum = Enumerable.Range(0, Parents).Where(i => i % 3 != 0).Sum(i => (long)(i % 4));
-        var agg = await Query().AggregateAsync(x => new { Total = Agg.Sum(x.Props.OptionalNumber), Count = Agg.Count() });
+        var sum = Enumerable.Range(0, Parents).Where(i => i % 3 != 0).Sum(i => i % 4);
+        var agg = await Query().AggregateAsync(x => new { Total = Agg.Sum(x.Props.N), Count = Agg.Count() });
         agg.Total.Should().Be(sum, "an aggregate over the listed parents' children");
         agg.Count.Should().Be(Parents);
 
-        var rows = await Query().WithWindow(w => w.OrderBy(p => p.OptionalNumber)).SelectAsync(x => new { x.Id, Row = Win.RowNumber() });
+        var rows = await Query().WithWindow(w => w.OrderBy(p => p.N)).SelectAsync(x => new { x.Id, Row = Win.RowNumber() });
         rows.Should().HaveCount(Parents, "a window over the listed parents' children");
 
-        var tree = await Redb.TreeQuery<SimpleProps>()
+        var tree = await Redb.TreeQuery<NullComparisonProps>()
             .WhereRedb(o => o.ParentId != null && listed.Contains(o.ParentId.Value))
-            .Where(p => p.Title == tag)
+            .Where(p => p.Tag == tag)
             .ToListAsync();
         tree.Should().HaveCount(Parents, "a tree query over the listed parents' children");
     }

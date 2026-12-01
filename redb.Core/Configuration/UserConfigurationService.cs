@@ -1,3 +1,4 @@
+#pragma warning disable CS0618 // implements or uses the deprecated object permissions and roles (RedbDeprecation)
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
@@ -6,18 +7,20 @@ using System.Threading.Tasks;
 using redb.Core.Data;
 using redb.Core.Models.Configuration;
 using redb.Core.Models.Entities;
+using redb.Core.Query;
 
 namespace redb.Core.Configuration;
 
 /// <summary>
-/// Database-agnostic implementation of IUserConfigurationService.
-/// Uses $1, $2 parameter format (automatically converted for MSSQL).
+/// The user configuration service of every provider: the statements come from the dialect. PostgreSQL and SQLite used
+/// to carry copies of this class with the same SQL written into them.
 /// </summary>
 public class UserConfigurationService : IUserConfigurationService
 {
     private readonly IRedbService _redbService;
     private readonly IRedbContext _context;
     private readonly RedbServiceConfiguration _baseConfiguration;
+    private readonly ISqlDialect _sql;
     
     // Cache for effective configurations (userId -> (config, expireTime))
     private readonly ConcurrentDictionary<long, CachedConfiguration> _configCache = new();
@@ -32,11 +35,13 @@ public class UserConfigurationService : IUserConfigurationService
     public UserConfigurationService(
         IRedbService redbService,
         IRedbContext context,
-        RedbServiceConfiguration baseConfiguration)
+        RedbServiceConfiguration baseConfiguration,
+        ISqlDialect sql)
     {
         _redbService = redbService ?? throw new ArgumentNullException(nameof(redbService));
         _context = context ?? throw new ArgumentNullException(nameof(context));
         _baseConfiguration = baseConfiguration ?? throw new ArgumentNullException(nameof(baseConfiguration));
+        _sql = sql ?? throw new ArgumentNullException(nameof(sql));
     }
     
     /// <summary>
@@ -96,46 +101,29 @@ public class UserConfigurationService : IUserConfigurationService
             ApplyOverride(effective, defaultConfig.Props, "Default User Config", 10);
         }
         
-        // Step 4: Load user's role configurations
-        var user = await _context.QueryFirstOrDefaultAsync<RedbUser>(
-            "SELECT _id as \"Id\", _id_configuration as \"IdConfiguration\" FROM _users WHERE _id = $1", userId);
-        
-        // Load user roles
-        var userRoles = await _context.QueryAsync<RedbUserRole>(
-            "SELECT ur._id_role as \"IdRole\" FROM _users_roles ur WHERE ur._id_user = $1", userId);
-        
-        if (user != null && userRoles.Any())
+        // Step 4: Load the configurations of the user's roles (their id, name and configuration in one statement)
+        var roles = await _context.QueryAsync<RedbRole>(_sql.UsersRoles_SelectRolesByUser(), userId);
+        var roleConfigs = new List<(RedbObject<UserConfigurationProps> config, string roleName)>();
+        foreach (var role in roles)
         {
-            // Get roles with configurations
-            var roleConfigs = new List<(RedbObject<UserConfigurationProps> config, string roleName)>();
-            
-            foreach (var userRole in userRoles)
-            {
-                var role = await _context.QueryFirstOrDefaultAsync<RedbRole>(
-                    "SELECT _id as \"Id\", _name as \"Name\", _id_configuration as \"IdConfiguration\" FROM _roles WHERE _id = $1", 
-                    userRole.IdRole);
-                
-                if (role?.IdConfiguration != null)
-                {
-                    var roleConfig = await _redbService.LoadAsync<UserConfigurationProps>(role.IdConfiguration.Value);
-                    if (roleConfig != null)
-                    {
-                        roleConfigs.Add((roleConfig, role.Name));
-                    }
-                }
-            }
-            
-            // Sort by priority and apply
-            foreach (var (config, roleName) in roleConfigs.OrderBy(rc => rc.config.Props.Priority))
-            {
-                ApplyOverride(effective, config.Props, $"Role:{roleName}", 20 + config.Props.Priority);
-            }
+            if (role.IdConfiguration == null)
+                continue;
+            var roleConfig = await _redbService.LoadAsync<UserConfigurationProps>(role.IdConfiguration.Value);
+            if (roleConfig != null)
+                roleConfigs.Add((roleConfig, role.Name));
         }
-        
-        // Step 5: Load personal user configuration
-        if (user?.IdConfiguration.HasValue == true)
+
+        // Sort by priority and apply
+        foreach (var (config, roleName) in roleConfigs.OrderBy(rc => rc.config.Props.Priority))
         {
-            var userConfig = await _redbService.LoadAsync<UserConfigurationProps>(user.IdConfiguration.Value);
+            ApplyOverride(effective, config.Props, $"Role:{roleName}", 20 + config.Props.Priority);
+        }
+
+        // Step 5: Load personal user configuration
+        var userConfigId = await _context.ExecuteScalarAsync<long?>(_sql.Users_SelectConfigurationId(), userId);
+        if (userConfigId.HasValue)
+        {
+            var userConfig = await _redbService.LoadAsync<UserConfigurationProps>(userConfigId.Value);
             if (userConfig != null)
             {
                 ApplyOverride(effective, userConfig.Props, "User", 100);
@@ -317,13 +305,11 @@ public class UserConfigurationService : IUserConfigurationService
     /// </summary>
     public async Task SetUserConfigurationAsync(long userId, long? configId)
     {
-        var exists = await _context.ExecuteScalarAsync<long?>(
-            "SELECT _id FROM _users WHERE _id = $1", userId);
+        var exists = await _context.ExecuteScalarAsync<long?>(_sql.Users_ExistsById(), userId);
         if (!exists.HasValue)
             throw new ArgumentException($"User with ID {userId} not found");
-        
-        await _context.ExecuteAsync(
-            "UPDATE _users SET _id_configuration = $1 WHERE _id = $2", configId, userId);
+
+        await _context.ExecuteAsync(_sql.Users_UpdateConfiguration(), (object?)configId ?? DBNull.Value, userId);
         
         // Invalidate cache
         InvalidateCache(userId);
@@ -334,21 +320,17 @@ public class UserConfigurationService : IUserConfigurationService
     /// </summary>
     public async Task SetRoleConfigurationAsync(long roleId, long? configId)
     {
-        var exists = await _context.ExecuteScalarAsync<long?>(
-            "SELECT _id FROM _roles WHERE _id = $1", roleId);
+        var exists = await _context.ExecuteScalarAsync<long?>(_sql.Roles_ExistsById(), roleId);
         if (!exists.HasValue)
             throw new ArgumentException($"Role with ID {roleId} not found");
-        
-        await _context.ExecuteAsync(
-            "UPDATE _roles SET _id_configuration = $1 WHERE _id = $2", configId, roleId);
-        
+
+        await _context.ExecuteAsync(_sql.Roles_UpdateConfiguration(), (object?)configId ?? DBNull.Value, roleId);
+
         // Invalidate cache for all users with this role
-        var userIds = await _context.QueryAsync<long>(
-            "SELECT _id_user FROM _users_roles WHERE _id_role = $1", roleId);
-            
-        foreach (var userId in userIds)
+        var users = await _context.QueryAsync<RedbUser>(_sql.UsersRoles_SelectUsersByRole(), roleId);
+        foreach (var user in users)
         {
-            InvalidateCache(userId);
+            InvalidateCache(user.Id);
         }
     }
     

@@ -120,6 +120,8 @@ CREATE TABLE _schemes(
 	_name_space text NULL,
 	_structure_hash uuid NULL,
 	_tags varchar(450) NULL,       -- V4: free-form marker for future / custom extensions ([RedbTags] or direct writes; sync never wipes it)
+	_renamed_from text NULL,       -- previous names, oldest first, as a JSON array (RedbRename / RedbScheme.RenamedFrom); NULL = never renamed
+	_version integer NULL,         -- version of the Props class last synchronised (RedbScheme.Version); NULL = 0; never lowered
 	_type bigint NOT NULL DEFAULT -9223372036854775675, -- Scheme type: Class (default), Array, Dictionary, JsonDocument, XDocument
     CONSTRAINT PK__schemes PRIMARY KEY (_id),
 	CONSTRAINT IX__schemes UNIQUE (_name),
@@ -149,6 +151,7 @@ CREATE TABLE _structures(
 	_unique_scope bigint NULL,     -- S3: element-key scope of a collection key (NULL = default; 1 = Scheme elements; 2 = Collection elements)
 	_lazy boolean NULL,  -- V4 (LAZY Л2): lazy reference marker (virtual)
 	_tags varchar(450) NULL,       -- V4: free-form marker for future / custom extensions ([RedbTags] or direct writes; sync never wipes it)
+	_renamed_from text NULL,       -- previous names, oldest first, as a JSON array (RedbRename / RedbScheme.RenamedFrom); NULL = never renamed
 	_default_value bytea NULL,
 	_default_editor text NULL,
     CONSTRAINT PK__structure PRIMARY KEY (_id),
@@ -349,7 +352,9 @@ CREATE INDEX IF NOT EXISTS "IX__values__ListItem_not_null" ON _values (_ListItem
 CREATE INDEX IF NOT EXISTS "IX__values__Object_not_null"   ON _values (_Object)   WHERE _Object   IS NOT NULL;
 
 -- Indexes for relational arrays of all types
-CREATE INDEX IF NOT EXISTS "IX__values__array_parent_id" ON _values (_array_parent_id) WITH (deduplicate_items=True);
+-- REMOVED (0.7.33): "IX__values__array_parent_id" (_array_parent_id) is the leading column of
+-- IX__values__array_parent_index below, which serves its lookups and the cascade of FK__values__array_parent.
+-- The module drops it on existing databases only where the wider index exists.
 -- REMOVED: _array_index is ALWAYS used together with _id_object + _id_structure
 -- CREATE INDEX IF NOT EXISTS "IX__values__array_index" ON _values (_array_index) WITH (deduplicate_items=True);
 CREATE INDEX IF NOT EXISTS "IX__values__array_parent_index" ON _values (_array_parent_id, _array_index) WITH (deduplicate_items=True);
@@ -956,7 +961,7 @@ BEGIN
         END IF;
         
         -- Check 6: C# reserved words, compared as written: C# keywords are case-sensitive, so Ref, Default or
-        -- String are ordinary property names and only ref, default, string are refused (0.7.23.2).
+        -- String are ordinary property names and only ref, default, string are refused (0.7.31).
         IF NEW._name = ANY(ARRAY[
             'abstract', 'as', 'bool', 'break', 'byte', 'case', 'catch', 'char', 'checked',
             'class', 'const', 'continue', 'decimal', 'default', 'delegate', 'do', 'double', 'else',

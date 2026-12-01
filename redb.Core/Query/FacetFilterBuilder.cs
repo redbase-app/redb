@@ -472,10 +472,6 @@ public class FacetFilterBuilder : IFacetFilterBuilder
     }
 
     /// <summary>
-    /// Builds PVT <c>$expr</c> predicate for computed comparisons whose operands are
-    /// arithmetic / function expressions (LeftExpression/RightExpression).
-    /// </summary>
-    /// <summary>
     /// The $expr node of a constant condition: 1 = 1 for true, 1 = 0 for false.
     /// </summary>
     private static Dictionary<string, object?> BuildConstantBoolNode(ComparisonExpression constant)
@@ -491,6 +487,10 @@ public class FacetFilterBuilder : IFacetFilterBuilder
         };
     }
 
+    /// <summary>
+    /// Builds PVT <c>$expr</c> predicate for computed comparisons whose operands are
+    /// arithmetic / function expressions (LeftExpression/RightExpression).
+    /// </summary>
     private object BuildComputedExprFilter(ComparisonExpression comparison)
     {
         var opKey = MapComparisonOperatorToExprKey(comparison.Operator);

@@ -82,7 +82,7 @@ public abstract partial class SchemeSyncProviderBase
                 var t = Nullable.GetUnderlyingType(baseType) ?? baseType;
                 if (t.IsEnum)
                     throw new RedbUniqueKeyDefinitionException(ownerType.Name, property.Name,
-                        "an enum is stored as a list item reference and has no canonical value form");
+                        "an enum is stored as its name in text and is not a key type; key a string or an integer property instead");
                 if (!AllowedUniqueKeyTypes.Contains(t))
                     throw new RedbUniqueKeyDefinitionException(ownerType.Name, property.Name,
                         $"type '{t.Name}' cannot be a key");

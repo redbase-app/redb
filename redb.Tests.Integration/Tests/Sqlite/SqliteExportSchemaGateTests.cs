@@ -65,7 +65,8 @@ public class SqliteExportSchemaGateTests : ExportSchemaGateTestsBase, IAsyncLife
     }
 
     protected override Task StageOlderAsync(string cs) => ExecuteAsync(cs, $"""
-        DROP TABLE _schema_compat;
+        ALTER TABLE _schemes DROP COLUMN _renamed_from;
+        ALTER TABLE _structures DROP COLUMN _renamed_from;
         PRAGMA user_version = {SchemaVersion - 1};
         """);
 

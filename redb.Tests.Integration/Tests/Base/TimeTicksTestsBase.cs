@@ -196,9 +196,7 @@ public abstract class TimeTicksTestsBase
         {
             var candidate = Path.Combine(dir.FullName, "redb.DB", "UPGRADING.md");
             if (File.Exists(candidate)) path = candidate;
-            // The module files at the root, next to redb.Tests.Integration or next to tests.
-            else if (File.Exists(Path.Combine(dir.FullName, "UPGRADING.md"))
-                     && (Directory.Exists(Path.Combine(dir.FullName, "redb.Tests.Integration")) || Directory.Exists(Path.Combine(dir.FullName, "tests"))))
+            else if (File.Exists(Path.Combine(dir.FullName, "UPGRADING.md")) && Directory.Exists(Path.Combine(dir.FullName, "tests")))
                 path = Path.Combine(dir.FullName, "UPGRADING.md");
             dir = dir.Parent;
         }

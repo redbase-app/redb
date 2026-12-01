@@ -28,7 +28,7 @@ RETURNS text
 LANGUAGE sql
 IMMUTABLE
 AS $BODY$
-    SELECT '0.7.23.1|4.7.5'::text;
+    SELECT '0.7.25|4.8.0'::text;
 $BODY$;
 
 -- ---------- 4. Module version function ---------------------------------
@@ -229,9 +229,30 @@ BEGIN
     --          00_module_init.sql. (0.7.15 was a development build of the same, without the INCLUDE.)
     -- 0.7.17 - pvt_build_order_conditions: a DISTINCT ON key takes the direction of its p_order entry instead of
     --          ASC (OrderByDescending(k).DistinctBy(k) came back ascending), and that entry is not repeated.
-    -- 0.7.23.2 - 4.7.x. validate_structure_name() (00_module_init.sql, block 0): C# keywords are compared as written, so a
-    --          field named Ref, Default or String passes and only ref, default, string are refused; it compared in lower case.
-    -- 0.7.23.1 - 4.7.5. pvt_module_compat(): what this module still serves, read by packages whose module is older; they leave a
+    -- 0.7.33 - IX__values__array_parent_id is dropped where IX__values__array_parent_index (or another plain btree led by
+    --          _array_parent_id) exists (00_module_init.sql). No function changed.
+    -- 0.7.32 - _schemes._version (00_module_init.sql): the version of the Props class last synchronised; the sync deletes
+    --          a structure or changes its type only for a class of a higher version. No function changed.
+    -- 0.7.31 - validate_structure_name() (00_module_init.sql, block 0): C# keywords are compared as written, so a field named
+    --          Ref, Default or String passes and only ref, default, string are refused; it compared in lower case.
+    -- 0.7.30 - pvt_build_field_condition: $eq of an array path (Roles[].Value == x, from Any) is FALSE where no item
+    --          matches, also for a missing list, so its $not (!Roles.Any(r => r.Value == x)) returns those objects.
+    -- 0.7.29 - TimeOnly and TimeSpan as Ticks in _Long: _types and the metadata cache say Long (00_module_init.sql),
+    --          the ::interval branches of pvt_build_inner_condition are gone, pvt_db_type_to_value_column maps both to
+    --          _Long, get_value_column (27) maps TimeOnly to _long (it went to _datetimeoffset). Stored text values
+    --          are not converted.
+    -- 0.7.28 - pvt_build_order_conditions (_pvt_order_nulls) and pvt_build_array_groupby_sql: a sort key that can be
+    --          empty spells out NULLS FIRST ascending and NULLS LAST descending, as LINQ, Pro, SQL Server and SQLite put
+    --          null; PostgreSQL's own order put the objects without a value last ascending. A base column of the
+    --          object keeps the bare direction, so a page by _id still reads its index (2026-11-19).
+    -- 0.7.27 - _structures._renamed_from and _schemes._renamed_from (00_module_init.sql): the previous names the sync
+    --   records when it applies a rename ([RedbRename], RedbScheme.RenamedFrom). No function changed.
+    -- 0.7.26 - pvt_build_query_sql returns _ord next to _id, the position of the row in the order of the query
+    --          (pvt_ord_column, pvt_ord_over_distinct), and the caller sorts by it: row_number() OVER () above the
+    --          ordered subquery relied on the plan reading the rows in that order (2026-11-15).
+    -- 0.7.25 - mark_for_deletion: the move into the trash checks again that the object is not in the trash yet; a
+    --          concurrent soft delete of the same object moved it into a second trash and counted it (2026-11-14).
+    -- 0.7.24 - pvt_module_compat(): what this module still serves, read by packages whose module is older; they leave a
     --          newer module in place instead of putting their own back (2026-11-14). No other function changed.
     -- 0.7.23 - tree sources: the walk restricts the objects as o._id = ANY(ARRAY(SELECT _id FROM _pvt_tree ...)) instead of
     --          an IN subquery. Since the pivot starts from the objects the walk is read twice, and the recursive CTE,
@@ -248,7 +269,7 @@ BEGIN
     --          COUNT(*) with a filter, elements reached from the ids of the filtered objects, element fields joined
     --          by _array_parent_id alone with _array_parent_id IS NOT NULL; every form it cannot answer raises
     --          instead of joining a field to the wrong row (2026-11-02).
-    RETURN '0.7.23.2';
+    RETURN '0.7.33';
 END;
 $BODY$;
 

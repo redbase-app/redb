@@ -1,3 +1,4 @@
+#pragma warning disable CS0618 // implements or uses the deprecated object permissions and roles (RedbDeprecation)
 using System;
 
 namespace redb.Core.Models.Configuration
@@ -44,6 +45,7 @@ namespace redb.Core.Models.Configuration
         /// <summary>
         /// Configure default permission checks
         /// </summary>
+        [Obsolete(RedbDeprecation.PermissionsAndRoles)]
         public RedbServiceConfigurationBuilder WithDefaultPermissions(
             bool checkOnLoad = false, 
             bool checkOnSave = false, 
@@ -80,9 +82,6 @@ namespace redb.Core.Models.Configuration
             return this;
         }
 
-        /// <summary>
-        /// Configure security context priority
-        /// </summary>
         // public RedbServiceConfigurationBuilder WithSecurityPriority(SecurityContextPriority priority)
         // {
         //     _configuration.DefaultSecurityPriority = priority;

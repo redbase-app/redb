@@ -541,29 +541,27 @@ public abstract class BaseFilterExpressionParser : IFilterExpressionParser
         // LHS may be a computed value (string concat, ToLower over concat, Substring, etc.).
         // ExtractProperty only handles property paths and bare string-function chains;
         // anything richer (e.g. `(a + " " + b).ToLower()`) must go through the computed
-        // $expr / arithmetic ComparisonExpression route. Try the property form first to
-        // preserve the simple-field SQL fast path; fall back to a ValueExpression if it
-        // cannot be expressed as a property reference.
-        try
+        // $expr / arithmetic ComparisonExpression route. A property path keeps the
+        // simple-field SQL fast path (and its refusals: an element by index inside it is
+        // refused, not computed); any other shape goes the computed way.
+        if (IsPropertyPathShape(method.Object))
         {
             var property = ExtractProperty(method.Object);
             return new ComparisonExpression(property, op, value);
         }
-        catch (ArgumentException)
+
+        var leftValueExpr = TryExtractValueExpression(method.Object)
+            ?? throw new NotSupportedException(
+                $"Cannot translate LHS of string method '{method.Method.Name}': {method.Object}");
+
+        var dummyProperty = new QueryExpressions.PropertyInfo(
+            "__computed", typeof(bool), _isBaseFieldContext);
+
+        return new ComparisonExpression(dummyProperty, op, null)
         {
-            var leftValueExpr = TryExtractValueExpression(method.Object)
-                ?? throw new NotSupportedException(
-                    $"Cannot translate LHS of string method '{method.Method.Name}': {method.Object}");
-
-            var dummyProperty = new QueryExpressions.PropertyInfo(
-                "__computed", typeof(bool), _isBaseFieldContext);
-
-            return new ComparisonExpression(dummyProperty, op, null)
-            {
-                LeftExpression = leftValueExpr,
-                RightExpression = new ConstantValueExpression(value, method.Arguments[0].Type)
-            };
-        }
+            LeftExpression = leftValueExpr,
+            RightExpression = new ConstantValueExpression(value, method.Arguments[0].Type)
+        };
     }
 
     /// <summary>
@@ -918,7 +916,7 @@ public abstract class BaseFilterExpressionParser : IFilterExpressionParser
         }
         else
         {
-            throw new ArgumentException("ContainsKey must be called on a dictionary property");
+            throw new NotSupportedException(UnsupportedFieldPathMessage(method.Object!));
         }
         
         var keyValue = EvaluateExpression(method.Arguments[0]);
@@ -1433,13 +1431,98 @@ public abstract class BaseFilterExpressionParser : IFilterExpressionParser
         if (expression is MemberExpression member && member.Member is System.Reflection.PropertyInfo)
             return true;
         
-        if (expression is MethodCallExpression methodCall && 
+        if (expression is MethodCallExpression methodCall &&
             methodCall.Method.Name == "get_Item" &&
             IsDictionaryType(methodCall.Object?.Type))
             return true;
-        
+
+        if (TryElementByIndex(expression, out _, out _))
+            return true;
+
         return false;
     }
+
+    /// <summary>
+    /// Whether a filter reads an element of an array or a list of the queried object by its index (<c>Tags[0] == v</c>,
+    /// <c>Contacts[0].Value == v</c>). The base parser refuses it with the field path message; redb Pro reads it.
+    /// </summary>
+    protected virtual bool ReadsElementsByIndex => false;
+
+    /// <summary>
+    /// An element of an array (<c>Items[0]</c>, an ArrayIndex node) or of a list (<c>Parts[0]</c>, get_Item with an int)
+    /// whose collection is a field. Only when <see cref="ReadsElementsByIndex"/>; an element of something that is not a
+    /// field (<c>Items[0][1]</c>) is not one, and the caller refuses it as before.
+    /// </summary>
+    private bool TryElementByIndex(Expression? expression, out MemberExpression collection, out Expression index)
+    {
+        collection = null!;
+        index = null!;
+        if (!ReadsElementsByIndex)
+            return false;
+        switch (expression)
+        {
+            case BinaryExpression { NodeType: ExpressionType.ArrayIndex, Left: MemberExpression array } arrayIndex:
+                collection = array;
+                index = arrayIndex.Right;
+                return true;
+            case MethodCallExpression { Method.Name: "get_Item", Object: MemberExpression list } call
+                when call.Arguments.Count == 1 && call.Arguments[0].Type == typeof(int) && !IsDictionaryType(list.Type)
+                    && list.Type.GetInterfaces().Any(i => i.IsGenericType && i.GetGenericTypeDefinition() == typeof(IList<>)):
+                collection = list;
+                index = call.Arguments[0];
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    /// <summary>
+    /// The path of an element by index: <c>Items[0]</c>. It is stored as a dictionary entry is, the index in the place
+    /// of the key, so it is resolved and read as one. The collection is a field of the queried object itself, and at
+    /// most one field of the element follows (<paramref name="fieldsAfter"/>): the resolver reads an entry or an element
+    /// of a top-level field and one field of its value, and anything else used to get, and keeps, the field path
+    /// message. The index is a constant or a value of the caller, not negative.
+    /// </summary>
+    private string ElementPath(MemberExpression collection, Expression index, Expression path, int fieldsAfter)
+    {
+        var owner = collection.Expression;
+        while (owner is UnaryExpression { NodeType: ExpressionType.Convert or ExpressionType.ConvertChecked or ExpressionType.TypeAs } conversion)
+            owner = conversion.Operand;
+        // An element that is a list item or an object reference is not read by index (Statuses[0].Value): the resolver
+        // has no field of such an element, and the refusal is this message, not a late "Failed to resolve".
+        var elementType = collection.Type.IsArray
+            ? collection.Type.GetElementType()
+            : collection.Type.GetGenericArguments().FirstOrDefault();
+        var referenceElement = elementType != null && (typeof(IRedbListItem).IsAssignableFrom(elementType)
+            || typeof(IRedbObject).IsAssignableFrom(elementType));
+        if (fieldsAfter > 1 || referenceElement || collection.Member is not System.Reflection.PropertyInfo
+            || owner is not ParameterExpression || ReadsParameter(index))
+            throw new NotSupportedException(UnsupportedFieldPathMessage(path));
+
+        if (EvaluateExpression(index) is not int position)
+            throw new NotSupportedException(UnsupportedFieldPathMessage(path));
+        if (position < 0)
+            throw new NotSupportedException(
+                $"A query cannot read '{path}': the index of an element is not negative, and {position} is.");
+        return $"{collection.Member.Name}[{position.ToString(System.Globalization.CultureInfo.InvariantCulture)}]";
+    }
+
+    /// <summary>
+    /// The shapes <see cref="ExtractProperty"/> reads as a field reference: a property, a dictionary indexer, and the
+    /// string functions ToLower, ToUpper and Trim over one of those. Whether the path inside is a chain of fields of
+    /// the queried object is ExtractProperty's check, which refuses it otherwise.
+    /// </summary>
+    protected bool IsPropertyPathShape(Expression expression) => expression switch
+    {
+        MemberExpression { Member: System.Reflection.PropertyInfo } => true,
+        MethodCallExpression { Method.Name: "get_Item" } call when IsDictionaryType(call.Object?.Type) => true,
+        _ when TryElementByIndex(expression, out _, out _) => true,
+        MethodCallExpression { Object: { } inner } call when call.Method.DeclaringType == typeof(string)
+            && call.Method.Name is "ToLower" or "ToLowerInvariant" or "ToUpper" or "ToUpperInvariant"
+                or "Trim" or "TrimStart" or "TrimEnd"
+            => IsPropertyPathShape(inner),
+        _ => false
+    };
 
     /// <summary>
     /// Extract property info from expression.
@@ -1453,7 +1536,12 @@ public abstract class BaseFilterExpressionParser : IFilterExpressionParser
         {
             return ExtractDictionaryIndexerProperty(methodCall);
         }
-        
+
+        // An element of an array or a list by index, itself the value: Tags[0] == "x".
+        if (TryElementByIndex(expression, out var elementCollection, out var elementIndex))
+            return new QueryExpressions.PropertyInfo(
+                ElementPath(elementCollection, elementIndex, expression, fieldsAfter: 0), expression.Type, _isBaseFieldContext);
+
         // Support chain calls: property.ToLower(), property.ToUpper(), property.Trim()
         if (expression is MethodCallExpression stringMethodCall && 
             stringMethodCall.Method.DeclaringType == typeof(string) &&
@@ -1486,7 +1574,7 @@ public abstract class BaseFilterExpressionParser : IFilterExpressionParser
             return new QueryExpressions.PropertyInfo(fullPath, propInfo.PropertyType, _isBaseFieldContext, function, sourceType);
         }
 
-        throw new ArgumentException($"Expression must be a property access, got {expression.GetType().Name}");
+        throw new NotSupportedException(UnsupportedFieldPathMessage(expression));
     }
     
     /// <summary>
@@ -1502,7 +1590,7 @@ public abstract class BaseFilterExpressionParser : IFilterExpressionParser
         }
         else
         {
-            throw new ArgumentException("Dictionary indexer must be on a property");
+            throw new NotSupportedException(UnsupportedFieldPathMessage(methodCall.Object!));
         }
         
         var keyValue = EvaluateExpression(methodCall.Arguments[0]);
@@ -1606,7 +1694,8 @@ public abstract class BaseFilterExpressionParser : IFilterExpressionParser
                 }
                 else
                 {
-                    dictionaryPath = "Dict";
+                    // Not a field of the queried object: a made-up path would reach the database and fail there.
+                    throw new NotSupportedException(UnsupportedFieldPathMessage(methodCall.Object!));
                 }
                 
                 // The key as it is stored, as for an entry read without a field (ExtractDictionaryIndexerProperty): a
@@ -1615,6 +1704,12 @@ public abstract class BaseFilterExpressionParser : IFilterExpressionParser
                 var keyString = RedbKeySerializer.SerializeObject(keyValue!, methodCall.Arguments[0].Type);
 
                 pathParts.Add($"{dictionaryPath}[{keyString}]");
+                break;
+            }
+            else if (TryElementByIndex(current.Expression, out var collection, out var index))
+            {
+                // A field of an element by index: Contacts[0].Value. The parts so far are the fields after the element.
+                pathParts.Add(ElementPath(collection, index, memberExpression, fieldsAfter: pathParts.Count));
                 break;
             }
             else

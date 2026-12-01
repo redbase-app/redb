@@ -23,7 +23,7 @@ GO
 -- numbers is not newer. @own is the version 99_module_version.sql stamps (a test holds them equal).
 -- An error does not stop the later batches of SSMS or sqlcmd, so the guard also sets NOEXEC ON: the
 -- rest of the script is compiled, not run.
-DECLARE @own nvarchar(50) = N'0.2.40.2', @deployed nvarchar(50), @compat nvarchar(50), @package nvarchar(50),
+DECLARE @own nvarchar(50) = N'0.2.50', @deployed nvarchar(50), @compat nvarchar(50), @package nvarchar(50),
         @newer bit = 0, @msg nvarchar(1000);
 IF OBJECT_ID(N'dbo.pvt_module_version', N'FN') IS NOT NULL
 BEGIN
@@ -107,6 +107,16 @@ UPDATE c SET c.[_unique_scope] = s.[_unique_scope], c.[_tags] = s.[_tags]
     FROM [dbo].[_scheme_metadata_cache] c JOIN [dbo].[_structures] s ON s.[_id] = c.[_structure_id]
     WHERE ISNULL(c.[_unique_scope], -1) <> ISNULL(s.[_unique_scope], -1)
        OR ISNULL(c.[_tags], N'') <> ISNULL(s.[_tags], N'');
+-- 0.2.46: the previous names of renamed structures and schemes ([RedbRename], RedbScheme.RenamedFrom), oldest
+-- first, as a JSON array; read by the sync to stop a class older than the rename.
+IF NOT EXISTS (SELECT 1 FROM sys.columns WHERE object_id = OBJECT_ID(N'dbo._structures') AND name = N'_renamed_from')
+    ALTER TABLE [dbo].[_structures] ADD [_renamed_from] NVARCHAR(MAX) NULL;
+IF NOT EXISTS (SELECT 1 FROM sys.columns WHERE object_id = OBJECT_ID(N'dbo._schemes') AND name = N'_renamed_from')
+    ALTER TABLE [dbo].[_schemes] ADD [_renamed_from] NVARCHAR(MAX) NULL;
+-- 0.2.49: the version of the Props class the scheme was last synchronised with (RedbScheme.Version); the sync deletes a
+-- structure or changes its type only for a class of a higher version. NULL counts as 0.
+IF NOT EXISTS (SELECT 1 FROM sys.columns WHERE object_id = OBJECT_ID(N'dbo._schemes') AND name = N'_version')
+    ALTER TABLE [dbo].[_schemes] ADD [_version] INT NULL;
 -- V4 (UNIQUE stage 1): the object key column.
 IF NOT EXISTS (SELECT 1 FROM sys.columns WHERE object_id = OBJECT_ID(N'dbo._objects') AND name = N'_value_unique')
     ALTER TABLE [dbo].[_objects] ADD [_value_unique] NVARCHAR(440) NULL;
@@ -178,6 +188,23 @@ IF EXISTS (SELECT 1 FROM sys.indexes WHERE object_id = OBJECT_ID(N'dbo._dependen
     DROP INDEX [IX__dependencies__schemes_1] ON [dbo].[_dependencies];
 IF EXISTS (SELECT 1 FROM sys.indexes WHERE object_id = OBJECT_ID(N'dbo._users_roles') AND name = N'IX__users_roles__roles')
     DROP INDEX [IX__users_roles__roles] ON [dbo].[_users_roles];
+GO
+
+-- 0.2.50: IX__values__array_parent_id ([_array_parent_id]) is the leading column of IX__values__array_parent_index
+-- ([_array_parent_id], [_array_index]), which serves the same lookups, the check of FK__values__array_parent and the
+-- cascade trigger TR__values__cascade_array_parent. It is dropped only where such a wider index remains: a database
+-- created by an old version may lack array_parent_index, and the trigger and the key check must keep an index. The
+-- other index must be enabled, not filtered, and have _array_parent_id as its first key column. To put it back:
+--   CREATE INDEX [IX__values__array_parent_id] ON [dbo].[_values]([_array_parent_id]) WITH (ONLINE = ON); -- ONLINE where the edition has it
+IF EXISTS (SELECT 1 FROM sys.indexes WHERE object_id = OBJECT_ID(N'dbo._values') AND name = N'IX__values__array_parent_id')
+   AND EXISTS (
+       SELECT 1 FROM sys.indexes i
+         JOIN sys.index_columns ic ON ic.object_id = i.object_id AND ic.index_id = i.index_id AND ic.key_ordinal = 1
+         JOIN sys.columns c ON c.object_id = ic.object_id AND c.column_id = ic.column_id
+        WHERE i.object_id = OBJECT_ID(N'dbo._values') AND i.name <> N'IX__values__array_parent_id'
+          AND i.is_disabled = 0 AND i.is_hypothetical = 0 AND i.has_filter = 0 AND i.type IN (1, 2)
+          AND c.name = N'_array_parent_id')
+    DROP INDEX [IX__values__array_parent_id] ON [dbo].[_values];
 GO
 
 -- Value-leading indexes (0.2.30, 2026-10-16), the set PostgreSQL got in 0.7.16: a filter on a field finds its
@@ -359,7 +386,7 @@ IF EXISTS (SELECT 1 FROM sys.fulltext_catalogs WHERE name = 'redb_fulltext_catal
 GO
 
 
--- 0.2.40.2 (4.7.5): TimeOnly and TimeSpan are stored as Ticks in _Long (they were text, which compared wrong past a day and
+-- 0.2.48: TimeOnly and TimeSpan are stored as Ticks in _Long (they were text, which compared wrong past a day and
 -- below zero). The type rows and their copy in the metadata cache say Long from now on; values already stored as
 -- text are not converted (UPGRADING.md gives the statement for a database that wants them). After the drops above,
 -- so a role without schema rights stops at them, as before, and not at these rows.

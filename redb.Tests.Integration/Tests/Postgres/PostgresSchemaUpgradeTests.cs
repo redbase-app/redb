@@ -4,22 +4,25 @@ using Npgsql;
 using redb.Core.Data;
 using redb.Core.Extensions;
 using redb.Postgres.Extensions;
+using redb.Tests.Integration.Fixtures;
 using redb.Tests.Integration.Tests.Base;
 
 namespace redb.Tests.Integration.Tests.Postgres;
 
 /// <summary>
-/// Owns database <c>redb_upgrade</c> and role <c>redb_noddl</c> on the test server. Not in any
+/// Owns database <c>redb_upgrade_&lt;run&gt;</c> and role <c>redb_noddl_&lt;run&gt;</c> on the test server. Not in any
 /// collection on purpose: nothing else touches that database, so it can run in parallel with the
 /// shared-database suites.
 /// </summary>
 public class PostgresSchemaUpgradeTests : SchemaUpgradeTestsBase
 {
+    public PostgresSchemaUpgradeTests(SchemaUpgradeCleanup cleanup) : base(cleanup) { }
+
     // Virtual so the Pro subclass owns its own database and role: the two classes run in
     // parallel and must not share the database they deliberately damage.
-    protected virtual string DatabaseName => "redb_upgrade";
-    protected virtual string FreshDatabaseName => "redb_upgrade_fresh";
-    protected virtual string RestrictedRole => "redb_noddl";
+    protected virtual string DatabaseName => $"redb_upgrade_{RunSuffix}";
+    protected virtual string FreshDatabaseName => $"redb_upgrade_fresh_{RunSuffix}";
+    protected virtual string RestrictedRole => $"redb_noddl_{RunSuffix}";
     private const string RestrictedPassword = "noddl";
 
     private static readonly string AdminBase =
@@ -76,6 +79,15 @@ public class PostgresSchemaUpgradeTests : SchemaUpgradeTestsBase
             await ExecAdminAsync("postgres", $"CREATE ROLE {RestrictedRole} LOGIN PASSWORD '{RestrictedPassword}'");
 
         await ExecAdminAsync("postgres", $"GRANT CONNECT ON DATABASE \"{DatabaseName}\" TO {RestrictedRole}");
+    }
+
+    protected override async Task DropOwnedServerObjectsAsync()
+    {
+        NpgsqlConnection.ClearAllPools();
+        await ExecAdminAsync("postgres", $"DROP DATABASE IF EXISTS \"{DatabaseName}\" WITH (FORCE)");
+        await ExecAdminAsync("postgres", $"DROP DATABASE IF EXISTS \"{FreshDatabaseName}\" WITH (FORCE)");
+        // The role owns nothing outside the dropped databases: its grants went with them.
+        await ExecAdminAsync("postgres", $"DROP ROLE IF EXISTS {RestrictedRole}");
     }
 
     protected override async Task GrantRestrictedAsync()
@@ -219,29 +231,6 @@ public class PostgresSchemaUpgradeTests : SchemaUpgradeTestsBase
             await context.ExecuteAsync(
                 $"CREATE UNIQUE INDEX IF NOT EXISTS \"{RootStructureKey.IndexName}\" ON _structures (_id_scheme, _name) WHERE _id_parent IS NULL");
         }
-    }
-
-    /// <summary>
-    /// A database of 4.7.5 (module 0.7.23.1, field names checked against the C# keywords in lower case) gets the
-    /// field-name check of this build at the next owner start: the module goes to the required version and block 0 of the
-    /// bundle replaces validate_structure_name(), so a property named Ref syncs.
-    /// </summary>
-    [Fact]
-    public async Task Owner_475Module_GetsTheCaseSensitiveKeywordCheck()
-    {
-        var current = await ScalarAdminAsync<string>(DatabaseName, "SELECT pg_get_functiondef('validate_structure_name()'::regprocedure)");
-        current.Should().Contain("IF NEW._name = ANY(ARRAY[", "this build compares the keywords as written");
-        await ExecAdminAsync(DatabaseName, current!.Replace("IF NEW._name = ANY(ARRAY[", "IF LOWER(NEW._name) = ANY(ARRAY["));
-        await SetDeployedModuleVersionAsync("0.7.23.1");
-
-        await using var sp = Build(OwnerConnectionString, autoApply: true, cacheDomain: $"keyword-case-{Guid.NewGuid():N}");
-        var redb = sp.GetRequiredService<redb.Core.IRedbService>();
-        await redb.InitializeAsync(ensureCreated: true);
-
-        (await ReadDeployedModuleVersionAsync()).Should().NotBe("0.7.23.1", "the start upgrades the 4.7.5 module");
-        var upgraded = await ScalarAdminAsync<string>(DatabaseName, "SELECT pg_get_functiondef('validate_structure_name()'::regprocedure)");
-        upgraded.Should().Contain("IF NEW._name = ANY(ARRAY[").And.NotContain("LOWER(NEW._name) = ANY(ARRAY[");
-        await redb.SyncSchemeAsync<redb.Tests.Integration.Models.KeywordNamesProps>();
     }
 
     private async Task<bool> RootKeyExistsAsync()

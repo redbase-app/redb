@@ -1,3 +1,4 @@
+#pragma warning disable CS0618 // implements or uses the deprecated object permissions and roles (RedbDeprecation)
 using redb.Core.Providers;
 using redb.Core.Data;
 using redb.Core.Utils;
@@ -91,6 +92,44 @@ namespace redb.Core.Providers.Base
         {
             public long Id { get; set; }
             public DateTimeOffset DateCreate { get; set; }
+
+            /// <summary>The structure hash of the object's scheme as stored now; null from a dialect that does not read it.</summary>
+            public Guid? SchemeHash { get; set; }
+        }
+
+        /// <summary>
+        /// The save's view of each scheme against the database, from the hashes the existing-objects query already
+        /// returns (no round trip of its own): a cached scheme whose hash differs is read again, so a field or a version a
+        /// newer build wrote since is seen by this save. Then the version rule: a class older than the version the scheme
+        /// was synchronised with saves nothing of it (a newer build may have removed fields or changed types).
+        /// </summary>
+        private async Task EnsureSchemesCurrentForSaveAsync(
+            List<IRedbObject> objects, Dictionary<long, Guid?> hashById, System.Threading.CancellationToken cancellationToken)
+        {
+            foreach (var group in objects.Where(o => hashById.ContainsKey(o.Id)).GroupBy(o => (o.SchemeId, Type: o.GetType())))
+            {
+                var generic = RedbObjectTypes.GenericOf(group.Key.Type);
+                if (generic == null)
+                    continue;
+                var propsType = generic.GetGenericArguments()[0];
+                var stored = hashById[group.First().Id];
+                var scheme = await _schemeSync.GetSchemeByTypeAsync(propsType, cancellationToken);
+                if (scheme == null || scheme.Id != group.Key.SchemeId)
+                    continue;
+                if (stored.HasValue && scheme.StructureHash != stored)
+                {
+                    Cache.InvalidateScheme(scheme.Id);
+                    Cache.InvalidateScheme(scheme.Name);
+                    scheme = await _schemeSync.GetSchemeByIdAsync(scheme.Id, cancellationToken);
+                    if (scheme == null)
+                        continue;
+                }
+
+                var classVersion = System.Reflection.CustomAttributeExtensions.GetCustomAttribute<Attributes.RedbSchemeAttribute>(propsType)?.Version ?? 0;
+                var storedVersion = (scheme as RedbScheme)?.Version ?? 0;
+                if (storedVersion > classVersion)
+                    throw new Exceptions.RedbPropsClassOlderException(scheme.Name, propsType, classVersion, storedVersion);
+            }
         }
 
         /// <summary>
@@ -108,6 +147,7 @@ namespace redb.Core.Providers.Base
             var rows = await _context.QueryAsync<IdDateCreateRow>(
                 Sql.ObjectStorage_SelectExistingCreateDates(), new object[] { ids }, cancellationToken);
             var createdById = rows.ToDictionary(r => r.Id, r => r.DateCreate);
+            await EnsureSchemesCurrentForSaveAsync(objects, rows.ToDictionary(r => r.Id, r => r.SchemeHash), cancellationToken);
             foreach (var obj in objects)
             {
                 if (createdById.TryGetValue(obj.Id, out var dateCreate))
@@ -383,6 +423,7 @@ namespace redb.Core.Providers.Base
             }
 
             await ResolveReferenceHashesAsync(referenceStubs, cancellationToken);
+            await EnsureNoHeldShapesAsync(allObjectsToSave, cancellationToken);
 
             // Interceptors, EF-style (discussion #12, review pass): Saving runs right after the
             // graph is collected and BEFORE ids, hashes and the unchanged-set are computed - so an
@@ -661,6 +702,67 @@ namespace redb.Core.Providers.Base
             await SaveBatchWithDeleteInsertStrategy(allObjectsToSave, allValuesToSave, cancellationToken);
         }
 
+        // ===== VALUE ROW IDS =====
+
+        // A value row built for a save carries a temporary id until the save knows which rows it inserts: the builders
+        // link a child to its parent row by id, and ChangeTracking aligns the rows of an existing object to their stored
+        // ids, so only the rows inserted in the end need a key. Drawing a key for every built row spent one key per row
+        // of every changed object on every save. The range is far from stored value ids and from the reserved negative
+        // ids of the type and system rows (about -9.2e18).
+        private const long TemporaryValueIdTop = -1_000_000_000_000_000L;
+        private const long TemporaryValueIdBottom = -2_000_000_000_000_000L;
+        private long _lastTemporaryValueId = TemporaryValueIdTop;
+
+        /// <summary>A unique temporary id for a value row being built; see <see cref="AssignValueIdsAsync"/>.</summary>
+        protected long NextTemporaryValueId()
+        {
+            var id = System.Threading.Interlocked.Decrement(ref _lastTemporaryValueId);
+            if (id <= TemporaryValueIdBottom)
+            {
+                System.Threading.Interlocked.CompareExchange(ref _lastTemporaryValueId, TemporaryValueIdTop, id);
+                id = System.Threading.Interlocked.Decrement(ref _lastTemporaryValueId);
+            }
+            return id;
+        }
+
+        /// <summary>Whether <paramref name="id"/> is a temporary value row id that still needs a key.</summary>
+        protected internal static bool IsTemporaryValueId(long id) => id < TemporaryValueIdTop && id > TemporaryValueIdBottom;
+
+        /// <summary>
+        /// Gives the rows about to be inserted their keys, in one draw of as many keys as there are rows with a temporary
+        /// id, and points every parent link of the save (<paramref name="inserted"/> and <paramref name="others"/>, the
+        /// rows updated) from the temporary id to the key. A link to a temporary id that no inserted row holds is a defect
+        /// of the save, and stops it before anything is written.
+        /// </summary>
+        protected internal async Task AssignValueIdsAsync(IReadOnlyCollection<RedbValue> inserted, IEnumerable<RedbValue> others,
+            CancellationToken cancellationToken)
+        {
+            var temporary = inserted.Where(v => IsTemporaryValueId(v.Id)).ToList();
+            if (temporary.Count == 0)
+                return;
+            var keys = await _context.Keys.NextObjectIdBatchAsync(temporary.Count, cancellationToken);
+            var map = new Dictionary<long, long>(temporary.Count);
+            for (var i = 0; i < temporary.Count; i++)
+            {
+                map[temporary[i].Id] = keys[i];
+                temporary[i].Id = keys[i];
+            }
+            foreach (var value in inserted.Concat(others))
+            {
+                if (value.ArrayParentId is not { } parent || !IsTemporaryValueId(parent))
+                    continue;
+                value.ArrayParentId = map.TryGetValue(parent, out var key)
+                    ? key
+                    : throw new InvalidOperationException(
+                        $"A value row (object {value.IdObject}, structure {value.IdStructure}) points to a parent row the save does not insert.");
+                // A collection-scoped element key is salted with the owning collection row id, which was the temporary
+                // one when the key was built: salt it again with the key. Only a key salted that way matches the probe.
+                if (value.Unique is { } unique && value.ArrayIndex != null
+                    && Utils.UniqueKeyEncoder.Compute(value, parent) == unique)
+                    value.Unique = Utils.UniqueKeyEncoder.Compute(value, key);
+            }
+        }
+
         // ===== THE STRUCTURES A CLASS KNOWS =====
 
         /// <summary>
@@ -670,12 +772,13 @@ namespace redb.Core.Providers.Base
         /// is false on the normal path: the scheme is the class.
         /// </summary>
         protected internal sealed record ClassStructures(
-            HashSet<long> Known, IReadOnlyList<(long Id, string Path)> UnknownUnderKnown, bool AnyUnknown);
+            HashSet<long> Known, IReadOnlyList<(long Id, string Path)> UnknownUnderKnown, bool AnyUnknown,
+            IReadOnlyList<SchemeSyncProviderBase.ShapeMismatch> ShapeMismatches);
 
         // Per scheme instance (the cached scheme is replaced when it changes) and Props type: computed once. Both keys
         // are weak: a Props type of a collectible AssemblyLoadContext (a module) must not be pinned by this cache.
         private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<IRedbScheme,
-            System.Runtime.CompilerServices.ConditionalWeakTable<Type, ClassStructures>> ClassStructuresByScheme = new();
+            System.Runtime.CompilerServices.ConditionalWeakTable<Type, Lazy<Task<ClassStructures>>>> ClassStructuresByScheme = new();
 
         /// <summary>
         /// The structures the class of <paramref name="obj"/> knows of its scheme, from the cached scheme (no round
@@ -691,14 +794,27 @@ namespace redb.Core.Providers.Base
             var scheme = await _schemeSync.GetSchemeByTypeAsync(propsType, cancellationToken);
             if (scheme == null || scheme.Id != obj.SchemeId)
                 return null;
-            return ClassStructuresByScheme.GetValue(scheme, _ => new())
-                .GetValue(propsType, type => Compute(type, scheme.Structures));
-
-            static ClassStructures Compute(Type type, IReadOnlyCollection<IRedbStructure> structures)
+            var byType = ClassStructuresByScheme.GetValue(scheme, _ => new());
+            var lazy = byType.GetValue(propsType, type => new Lazy<Task<ClassStructures>>(() => ComputeAsync(type, scheme.Structures)));
+            try
             {
+                return await lazy.Value;
+            }
+            catch
+            {
+                // A failed computation (the database unreachable) is not kept: the next save computes again.
+                byType.Remove(propsType);
+                throw;
+            }
+
+            async Task<ClassStructures> ComputeAsync(Type type, IReadOnlyCollection<IRedbStructure> structures)
+            {
+                var mismatches = _schemeSync is SchemeSyncProviderBase sync
+                    ? await sync.ShapeMismatchesAsync(type, structures)
+                    : (IReadOnlyList<SchemeSyncProviderBase.ShapeMismatch>)[];
                 var known = SchemeSyncProviderBase.ClassStructureIds(type, structures);
                 if (known.Count == structures.Count)
-                    return new ClassStructures(known, [], false);
+                    return new ClassStructures(known, [], false, mismatches);
                 var byId = structures.ToDictionary(s => s.Id);
                 string PathOf(IRedbStructure s) => s.IdParent is { } p && byId.TryGetValue(p, out var parent) ? PathOf(parent) + "." + s.Name : s.Name;
                 bool UnderKnown(IRedbStructure s)
@@ -710,7 +826,26 @@ namespace redb.Core.Providers.Base
                 }
                 var underKnown = structures.Where(s => !known.Contains(s.Id) && UnderKnown(s))
                     .Select(s => (s.Id, PathOf(s))).OrderBy(x => x.Item2, StringComparer.Ordinal).ToList();
-                return new ClassStructures(known, underKnown, true);
+                return new ClassStructures(known, underKnown, true, mismatches);
+            }
+        }
+
+        /// <summary>
+        /// Refuses a save of a class whose property has another type or collection kind than the structure stored for
+        /// it (a type change the sync held under the version rule): the value would go into the wrong column and be
+        /// lost. From the cached class structures, so no round trip; it holds whether or not this process synced.
+        /// </summary>
+        protected internal async Task EnsureNoHeldShapesAsync(IEnumerable<IRedbObject> objects, CancellationToken cancellationToken)
+        {
+            foreach (var group in objects.Where(o => o.SchemeId != 0).GroupBy(o => (o.SchemeId, Type: o.GetType())))
+            {
+                var classStructures = await ClassStructuresOfAsync(group.First(), cancellationToken);
+                if (classStructures is not { ShapeMismatches.Count: > 0 })
+                    continue;
+                var scheme = await _schemeSync.GetSchemeByTypeAsync(RedbObjectTypes.GenericOf(group.Key.Type)!.GetGenericArguments()[0], cancellationToken);
+                throw new Exceptions.RedbPropertyTypeHeldException(
+                    scheme?.Name ?? group.Key.SchemeId.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                    RedbObjectTypes.GenericOf(group.Key.Type)!.GetGenericArguments()[0], classStructures.ShapeMismatches);
             }
         }
 
@@ -833,6 +968,7 @@ namespace redb.Core.Providers.Base
             // Step 5: BulkInsert of all values
             if (allValuesToSave.Any())
             {
+                await AssignValueIdsAsync(allValuesToSave, [], cancellationToken);
                 var deduplicated = DeduplicateValueInserts(allValuesToSave, "SaveBatchWithDeleteInsertStrategy");
                 var sortedValues = ValuesTopologicalSort.SortByFkDependency(deduplicated);
                 await _context.Bulk.BulkInsertValuesAsync(sortedValues, cancellationToken);

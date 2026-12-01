@@ -56,6 +56,23 @@ public class ProjectionFieldExtractor
     }
 
     /// <summary>
+    /// Whether the selector was read completely and touches no Props field (base fields only). It is the empty-set answer
+    /// of <see cref="ExtractStructureIds"/>, which needs no scheme: such a projection reads no value row.
+    /// </summary>
+    public bool ReadsNoPropsField<TProps, TResult>(Expression<Func<RedbObject<TProps>, TResult>> selector)
+        where TProps : class, new()
+    {
+        try
+        {
+            return ExtractFieldPaths(selector.Body, selector.Parameters[0]).Count == 0;
+        }
+        catch (NotSupportedException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
     /// Extracts text field paths for SQL function search_objects_with_projection_by_paths.
     /// Format: ["Name", "AddressBook[home].City", "Items[0].Price"]
     /// </summary>

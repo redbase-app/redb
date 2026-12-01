@@ -6,7 +6,7 @@ namespace redb.Tests.Integration.Tests.SqlitePro;
 [Collection("SqlitePro")]
 public class SqliteProValueUniqueTests : ValueUniqueTestsBase
 {
-    public SqliteProValueUniqueTests(SqliteProFixture fixture) : base(fixture.Redb) { }
+    public SqliteProValueUniqueTests(SqliteProFixture fixture) : base(fixture.Redb, fixture.ServiceProvider) { }
 
     /// <summary>SQLite names only columns - the violated structure is not resolvable.</summary>
     protected override bool DriverReportsViolatedStructure => false;

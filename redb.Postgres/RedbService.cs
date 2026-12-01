@@ -1,3 +1,4 @@
+#pragma warning disable CS0618 // implements or uses the deprecated object permissions and roles (RedbDeprecation)
 using Microsoft.Extensions.Logging;
 using redb.Core;
 using redb.Core.Data;
@@ -37,7 +38,35 @@ public class RedbService : RedbServiceBase
     protected override string DatabaseTypeName => "PostgreSQL";
     
     protected override ISqlDialect SqlDialect => _dialect;
-    
+
+    /// <summary>The indexes of a fresh PostgreSQL database of this build (PostgresIndexCatalog, generated and pinned by a test).</summary>
+    protected override IReadOnlyList<Core.Models.RedbExpectedIndex> ExpectedIndexes => PostgresIndexCatalog.Base;
+
+    /// <summary>CREATE INDEX CONCURRENTLY: reads and writes go on while it builds.</summary>
+    protected override string IndexBuildStatement(Core.Models.RedbExpectedIndex index, bool online)
+        => System.Text.RegularExpressions.Regex.Replace(index.CreateSql, @"^CREATE\s+(UNIQUE\s+)?INDEX\s+",
+            m => m.Value.TrimEnd() + " CONCURRENTLY ", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+
+    /// <summary>The INVALID leftover of an interrupted build is dropped CONCURRENTLY as well.</summary>
+    protected override string IndexDropStatement(Core.Models.RedbExpectedIndex index)
+        => $"DROP INDEX CONCURRENTLY IF EXISTS \"{index.Name}\"";
+
+    /// <summary>
+    /// On a connection of its own: CONCURRENTLY refuses to run inside a transaction block, and a build on a large table
+    /// runs past any command timeout of the connection string.
+    /// </summary>
+    protected override async Task ExecuteIndexDdlAsync(string sql, CancellationToken cancellationToken)
+    {
+        if (Context is not NpgsqlRedbContext npgsql)
+        {
+            await Context.ExecuteAsync(sql);
+            return;
+        }
+        await using var connection = await npgsql.DataSource.OpenConnectionAsync(cancellationToken);
+        await using var command = new Npgsql.NpgsqlCommand(sql, connection) { CommandTimeout = 0 };
+        await command.ExecuteNonQueryAsync(cancellationToken);
+    }
+
     protected override string GetVersionSql => "SELECT version()";
     
     protected override string GetDatabaseSizeSql => "SELECT pg_database_size(current_database())";
@@ -78,9 +107,10 @@ public class RedbService : RedbServiceBase
     protected override ITreeProvider CreateTreeProvider(
         IRedbContext context, IObjectStorageProvider objectStorage, IPermissionProvider permissionProvider,
         IRedbObjectSerializer serializer, IRedbSecurityContext securityContext,
-        ISchemeSyncProvider schemeSync, RedbServiceConfiguration config, ILogger? logger)
+        ISchemeSyncProvider schemeSync, RedbServiceConfiguration config, ILogger? logger,
+        redb.Core.Interception.RedbSaveInterceptorPipeline? saveInterceptors)
         => new PostgresTreeProvider(context, objectStorage, permissionProvider, 
-            serializer, securityContext, schemeSync, config, logger);
+            serializer, securityContext, schemeSync, config, logger, saveInterceptors);
     
     protected override ILazyPropsLoader CreateLazyPropsLoader(
         IRedbContext context, ISchemeSyncProvider schemeSync, IRedbObjectSerializer serializer,

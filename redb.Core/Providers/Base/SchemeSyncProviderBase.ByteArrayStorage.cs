@@ -4,6 +4,7 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
+using redb.Core.Models.Contracts;
 using redb.Core.Models.Entities;
 using redb.Core.Utils;
 
@@ -29,7 +30,7 @@ public abstract partial class SchemeSyncProviderBase
     /// True when the structure is the pre-V4 shape of a <c>byte[]</c> property (Array of Byte) and
     /// the CLR side now wants the scalar ByteArray.
     /// </summary>
-    private static bool IsLegacyByteArrayShape(RedbStructure structure, long newTypeId, bool isArray)
+    private static bool IsLegacyByteArrayShape(IRedbStructure structure, long newTypeId, bool isArray)
         => structure.IdType == RedbTypeIds.Byte
            && structure.CollectionType == RedbTypeIds.Array
            && newTypeId == RedbTypeIds.ByteArray

@@ -273,17 +273,7 @@ public interface IRedbQueryProvider
     // ===== DELETE =====
     
     /// <summary>
-    /// Delete objects by filter (OpenSource version with JSON filter).
-    /// </summary>
-    /// <param name="schemeId">Scheme ID</param>
-    /// <param name="filterJson">JSON filter</param>
-    /// <returns>Number of deleted objects</returns>
-    /// <param name="cancellationToken">Cancels the operation (OCE only; a rollback in flight always completes).</param>
-    Task<int> ExecuteDeleteAsync(long schemeId, string? filterJson = null,
-        CancellationToken cancellationToken = default);
-    
-    /// <summary>
-    /// Delete objects by filter (Pro version with FilterExpression for PVT-based deletion).
+    /// Delete objects by filter: the objects of the scheme the filter selects, null for every object of the scheme.
     /// </summary>
     /// <param name="schemeId">Scheme ID</param>
     /// <param name="filter">Filter expression from LINQ</param>

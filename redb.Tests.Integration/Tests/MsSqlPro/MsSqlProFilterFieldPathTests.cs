@@ -7,4 +7,6 @@ namespace redb.Tests.Integration.Tests.MsSqlPro;
 public class MsSqlProFilterFieldPathTests : FilterFieldPathTestsBase
 {
     public MsSqlProFilterFieldPathTests(MsSqlProFixture fixture) : base(fixture.Redb) { }
+
+    protected override bool ReadsElementsByIndex => true;
 }

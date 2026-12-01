@@ -1,3 +1,4 @@
+#pragma warning disable CS0618 // implements or uses the deprecated object permissions and roles (RedbDeprecation)
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -222,8 +223,7 @@ public abstract class RoleProviderBase : IRoleProvider
         {
             foreach (var role in roles)
             {
-                var roleExists = await Context.ExecuteScalarAsync<long?>(
-                    "SELECT _id FROM _roles WHERE _id = " + Sql.FormatParameter(1), new object[] { role.Id }, cancellationToken);
+                var roleExists = await Context.ExecuteScalarAsync<long?>(Sql.Roles_ExistsById(), new object[] { role.Id }, cancellationToken);
                 if (roleExists.HasValue)
                 {
                     var userRoleId = await Context.NextObjectIdAsync();

@@ -1,3 +1,4 @@
+#pragma warning disable CS0618 // implements or uses the deprecated object permissions and roles (RedbDeprecation)
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -34,6 +35,12 @@ public abstract class TreeProviderBase : ITreeProvider
     protected GlobalMetadataCache Cache => SchemeSyncProvider.Cache;
     protected readonly ILogger? Logger;
 
+    /// <summary>
+    /// The save-pipeline interceptors of the service, the same the object storage runs: DeleteSubtreeAsync fires
+    /// DeletingAsync and DeletedAsync as DeleteAsync does.
+    /// </summary>
+    private readonly Interception.RedbSaveInterceptorPipeline _saveInterceptors;
+
     protected TreeProviderBase(
         IRedbContext context,
         IObjectStorageProvider objectStorage,
@@ -43,8 +50,10 @@ public abstract class TreeProviderBase : ITreeProvider
         ISchemeSyncProvider schemeSyncProvider,
         ISqlDialect sql,
         RedbServiceConfiguration? configuration = null,
-        ILogger? logger = null)
+        ILogger? logger = null,
+        Interception.RedbSaveInterceptorPipeline? saveInterceptors = null)
     {
+        _saveInterceptors = saveInterceptors ?? Interception.RedbSaveInterceptorPipeline.Empty;
         Context = context ?? throw new ArgumentNullException(nameof(context));
         ObjectStorage = objectStorage ?? throw new ArgumentNullException(nameof(objectStorage));
         PermissionProvider = permissionProvider ?? throw new ArgumentNullException(nameof(permissionProvider));
@@ -408,6 +417,17 @@ public abstract class TreeProviderBase : ITreeProvider
         // The count is the objects of the subtree this call deleted. It used to be the size of the subtree collected
         // above, so an object another session deleted in between was counted too.
         var ids = objectIds.ToArray();
+
+        // The same contract as DeleteAsync: one DeletingAsync before the delete (an interceptor that throws stops it),
+        // one DeletedAsync after it when something was deleted, both with the whole collected subtree.
+        var interceptors = _saveInterceptors.Snapshot();
+        if (interceptors.Count > 0)
+        {
+            var deleting = new Interception.RedbDeletingContext { ObjectIds = objectIds, KnownObjects = [], EffectiveUser = user };
+            foreach (var interceptor in interceptors)
+                await interceptor.DeletingAsync(deleting, cancellationToken);
+        }
+
         var deleted = 0;
         await Context.ExecuteAtomicAsync(async () =>
         {
@@ -419,6 +439,21 @@ public abstract class TreeProviderBase : ITreeProvider
             if (countSql == null)
                 deleted = affected;
         }, cancellationToken);
+
+        // Every object of the subtree leaves the Props cache, as DeleteAsync removes the objects it deletes.
+        if (SchemeSyncProvider.PropsCache.Instance != null)
+            foreach (var id in ids)
+                SchemeSyncProvider.PropsCache.Remove(id);
+
+        if (interceptors.Count > 0 && deleted > 0)
+        {
+            var deletedContext = new Interception.RedbDeletedContext
+            {
+                ObjectIds = objectIds, KnownObjects = [], EffectiveUser = user, DeletedCount = deleted,
+            };
+            foreach (var interceptor in interceptors)
+                await interceptor.DeletedAsync(deletedContext, CancellationToken.None); // the rows are gone
+        }
         return deleted;
     }
 

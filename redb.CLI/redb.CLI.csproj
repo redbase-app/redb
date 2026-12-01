@@ -34,13 +34,6 @@
 
   <ItemGroup>
     <PackageReference Include="System.CommandLine" />
-    <!-- `redb init -p sqlite` builds the SQLite service to create and stamp the file. -->
-    <PackageReference Include="Microsoft.Extensions.DependencyInjection" />
-  </ItemGroup>
-
-  <ItemGroup>
-    <!-- The integration tests call `redb init` (InitSchemaAsync) the way the command does. -->
-    <InternalsVisibleTo Include="redb.Tests.Integration" />
   </ItemGroup>
 
   <ItemGroup>

@@ -1,3 +1,4 @@
+#pragma warning disable CS0618 // implements or uses the deprecated object permissions and roles (RedbDeprecation)
 using Microsoft.Extensions.Logging;
 using redb.Core;
 using redb.Core.Data;
@@ -34,7 +35,53 @@ public class RedbService : RedbServiceBase
     protected override string DatabaseTypeName => "MSSql";
     
     protected override ISqlDialect SqlDialect => _dialect;
-    
+
+    /// <summary>The indexes of a fresh SQL Server database of this build (MsSqlIndexCatalog, generated and pinned by a test).</summary>
+    protected override IReadOnlyList<Core.Models.RedbExpectedIndex> ExpectedIndexes => MsSqlIndexCatalog.Base;
+
+    // SERVERPROPERTY('EngineEdition') of the editions with ONLINE index operations: 3 Enterprise (and Developer,
+    // Evaluation), 5 Azure SQL Database, 8 Azure SQL Managed Instance. Standard (2) and Express (4) build offline only.
+    private static readonly int[] OnlineEditions = [3, 5, 8];
+
+    /// <inheritdoc />
+    protected override async Task<bool> CanBuildOnlineAsync(CancellationToken cancellationToken)
+    {
+        var edition = await Context.ExecuteScalarAsync<int>(_dialect.Server_EngineEdition());
+        return Array.IndexOf(OnlineEditions, edition) >= 0;
+    }
+
+    /// <summary>
+    /// On an edition without ONLINE index operations an offline build blocks writes to the table while it runs, so the
+    /// repair builds nothing there unless it was allowed to, and returns the statements instead.
+    /// </summary>
+    protected override async Task<string?> RefuseIndexBuildAsync(bool allowOffline, CancellationToken cancellationToken)
+        => allowOffline || await CanBuildOnlineAsync(cancellationToken)
+            ? null
+            : "this SQL Server edition builds indexes offline only, which blocks writes to the table while it runs; " +
+              "run the statements in a maintenance window, or repair again with offline building allowed.";
+
+    /// <summary>WITH (ONLINE = ON) where the edition has it.</summary>
+    protected override string IndexBuildStatement(Core.Models.RedbExpectedIndex index, bool online)
+        => online ? index.CreateSql + " WITH (ONLINE = ON)" : index.CreateSql;
+
+    /// <inheritdoc />
+    protected override string IndexDropStatement(Core.Models.RedbExpectedIndex index)
+        => $"DROP INDEX IF EXISTS [{index.Name}] ON [dbo].[{index.Table}]";
+
+    /// <summary>On a connection of its own: a build on a large table runs past any command timeout of the connection string.</summary>
+    protected override async Task ExecuteIndexDdlAsync(string sql, CancellationToken cancellationToken)
+    {
+        if (Context is not SqlRedbContext sqlContext)
+        {
+            await Context.ExecuteAsync(sql);
+            return;
+        }
+        await using var connection = new Microsoft.Data.SqlClient.SqlConnection(sqlContext.ConnectionString);
+        await connection.OpenAsync(cancellationToken);
+        await using var command = new Microsoft.Data.SqlClient.SqlCommand(sql, connection) { CommandTimeout = 0 };
+        await command.ExecuteNonQueryAsync(cancellationToken);
+    }
+
     protected override string GetVersionSql => "SELECT @@VERSION";
     
     protected override string GetDatabaseSizeSql => 
@@ -76,9 +123,10 @@ public class RedbService : RedbServiceBase
     protected override ITreeProvider CreateTreeProvider(
         IRedbContext context, IObjectStorageProvider objectStorage, IPermissionProvider permissionProvider,
         IRedbObjectSerializer serializer, IRedbSecurityContext securityContext,
-        ISchemeSyncProvider schemeSync, RedbServiceConfiguration config, ILogger? logger)
+        ISchemeSyncProvider schemeSync, RedbServiceConfiguration config, ILogger? logger,
+        redb.Core.Interception.RedbSaveInterceptorPipeline? saveInterceptors)
         => new MssqlTreeProvider(context, objectStorage, permissionProvider, 
-            serializer, securityContext, schemeSync, config, logger);
+            serializer, securityContext, schemeSync, config, logger, saveInterceptors);
     
     protected override ILazyPropsLoader CreateLazyPropsLoader(
         IRedbContext context, ISchemeSyncProvider schemeSync, IRedbObjectSerializer serializer,

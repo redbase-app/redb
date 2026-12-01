@@ -413,13 +413,13 @@ public class MsSqlDialect : ISqlDialect
     // ============================================================
     
     public string Schemes_SelectByName() =>
-        "SELECT _id, _name, _alias, _name_space, _structure_hash, _tags, _type FROM _schemes WHERE _name = @p0";
+        "SELECT _id, _name, _alias, _name_space, _structure_hash, _tags, _renamed_from, _version, _type FROM _schemes WHERE _name = @p0";
     
     public string Schemes_SelectById() =>
-        "SELECT _id, _name, _alias, _name_space, _structure_hash, _tags, _type FROM _schemes WHERE _id = @p0";
+        "SELECT _id, _name, _alias, _name_space, _structure_hash, _tags, _renamed_from, _version, _type FROM _schemes WHERE _id = @p0";
     
     public string Schemes_SelectAll() =>
-        "SELECT _id, _name, _alias, _name_space, _structure_hash, _tags, _type FROM _schemes";
+        "SELECT _id, _name, _alias, _name_space, _structure_hash, _tags, _renamed_from, _version, _type FROM _schemes";
     
     public string Schemes_Insert() =>
         "INSERT INTO _schemes (_id, _name, _alias, _type) VALUES (@p0, @p1, @p2, @p3)";
@@ -434,8 +434,14 @@ public class MsSqlDialect : ISqlDialect
     public string Schemes_UpdateHash() =>
         "UPDATE _schemes SET _structure_hash = @p0 WHERE _id = @p1";
 
-    public string Schemes_UpdateName() =>
-        "UPDATE _schemes SET _name = @p0 WHERE _id = @p1";
+    public string Schemes_UpdateVersion() =>
+        "UPDATE _schemes SET _version = @p0 WHERE _id = @p1 AND COALESCE(_version, 0) < @p0";
+
+    public string Schemes_Rename() =>
+        "UPDATE _schemes SET _name = @p0, _renamed_from = @p1 WHERE _id = @p2";
+
+    public string Schemes_SelectRenamed() =>
+        "SELECT _id, _name, _renamed_from FROM _schemes WHERE _renamed_from IS NOT NULL";
 
     public string Schemes_UpdateAlias() =>
         "UPDATE _schemes SET _alias = @p0 WHERE _id = @p1";
@@ -450,7 +456,7 @@ public class MsSqlDialect : ISqlDialect
         "SELECT TOP 1 _id FROM _schemes WHERE _name = @p0";
     
     public string Schemes_SelectObjectByName() =>
-        "SELECT _id, _name, _alias, _name_space, _structure_hash, _tags, _type FROM _schemes WHERE _name = @p0 AND _type = @p1";
+        "SELECT _id, _name, _alias, _name_space, _structure_hash, _tags, _renamed_from, _version, _type FROM _schemes WHERE _name = @p0 AND _type = @p1";
     
     public string Schemes_InsertObject() =>
         "INSERT INTO _schemes (_id, _name, _type) VALUES (@p0, @p1, @p2)";
@@ -469,7 +475,7 @@ public class MsSqlDialect : ISqlDialect
         SELECT _id, _id_parent, _id_scheme, _id_override, _id_type, _id_list,
                _name, _alias, _order, _readonly, _allow_not_null, 
                _collection_type, _key_type, _is_compress, _store_null,
-               _unique, _unique_version, _unique_scope, _lazy, _tags,
+               _unique, _unique_version, _unique_scope, _lazy, _tags, _renamed_from,
                _default_value, _default_editor
         FROM _structures WHERE _id_scheme = @p0
         """;
@@ -518,6 +524,9 @@ public class MsSqlDialect : ISqlDialect
     public string Structures_UpdateTags() =>
         "UPDATE _structures SET _tags = @p0 WHERE _id = @p1";
 
+    public string Structures_Rename() =>
+        "UPDATE _structures SET _name = @p0, _renamed_from = @p1 WHERE _id = @p2";
+
     public string Schemes_UpdateTags() =>
         "UPDATE _schemes SET _tags = @p0 WHERE _id = @p1";
 
@@ -526,7 +535,7 @@ public class MsSqlDialect : ISqlDialect
         SELECT _id, _id_parent, _id_scheme, _id_override, _id_type, _id_list,
                _name, _alias, _order, _readonly, _allow_not_null, 
                _collection_type, _key_type, _is_compress, _store_null,
-               _unique, _unique_version, _unique_scope, _lazy, _tags,
+               _unique, _unique_version, _unique_scope, _lazy, _tags, _renamed_from,
                _default_value, _default_editor
         FROM _structures WHERE _id = @p0
         """;
@@ -564,6 +573,9 @@ public class MsSqlDialect : ISqlDialect
 
     public string Values_ClearUniqueByStructure() =>
         "UPDATE _values SET _unique = NULL WHERE _id_structure = @p0 AND _unique IS NOT NULL";
+
+    public string Values_ExistsByStructure() =>
+        "SELECT CASE WHEN EXISTS (SELECT 1 FROM _values WHERE _id_structure = @p0) THEN 1 ELSE 0 END";
 
     // No positional filter: UIX__values__structure_unique guarantees at most one row per
     // (structure, key) across root, nested and element rows alike.
@@ -676,9 +688,6 @@ public class MsSqlDialect : ISqlDialect
     // === TREE SQL ===
     // ============================================================
     
-    public string Tree_GetObjectJson() =>
-        "SELECT dbo.get_object_json(@p0, @p1)";
-    
     public string Tree_SelectChildrenJson() =>
         """
         SELECT dbo.get_object_json(o._id, 1) as json_data 
@@ -693,9 +702,6 @@ public class MsSqlDialect : ISqlDialect
         WHERE o._id_parent = @p0
         ORDER BY o._name, o._id
         """;
-
-    public string Tree_SelectChildrenIds() =>
-        "SELECT o._id FROM _objects o WHERE o._id_parent = @p0 ORDER BY o._name, o._id";
 
     public string Tree_SelectSchemeAndJson() =>
         """
@@ -735,9 +741,6 @@ public class MsSqlDialect : ISqlDialect
     
     public string Tree_ObjectExists() =>
         "SELECT TOP 1 _id FROM _objects WHERE _id = @p0";
-    
-    public string Tree_SelectParentId() =>
-        "SELECT _id_parent FROM _objects WHERE _id = @p0";
     
     public string Tree_UpdateParent() =>
         // _hash = NULL: the parent is part of the object hash and this update bypasses the save
@@ -945,7 +948,7 @@ public class MsSqlDialect : ISqlDialect
         "SELECT _id as Id FROM _objects WHERE _id IN (SELECT CAST(value AS BIGINT) FROM STRING_SPLIT(@p0, ','))";
 
     public string ObjectStorage_SelectExistingCreateDates() =>
-        "SELECT _id as Id, _date_create as DateCreate FROM _objects WHERE _id IN (SELECT CAST(value AS BIGINT) FROM STRING_SPLIT(@p0, ','))";
+        "SELECT o._id as Id, o._date_create as DateCreate, s._structure_hash as SchemeHash FROM _objects o JOIN _schemes s ON s._id = o._id_scheme WHERE o._id IN (SELECT CAST(value AS BIGINT) FROM STRING_SPLIT(@p0, ','))";
 
     public string ObjectStorage_SelectIdHashPairs() =>
         "SELECT _id as Id, _hash as Hash FROM _objects WHERE _id IN (SELECT CAST(value AS BIGINT) FROM STRING_SPLIT(@p0, ','))";
@@ -1036,6 +1039,28 @@ public class MsSqlDialect : ISqlDialect
     // The DMV needs VIEW SERVER STATE (VIEW SERVER PERFORMANCE STATE on SQL Server 2022); a
     // database owner without it gets this form: the same indexes and sizes, usage counters null.
     public string Maintenance_SelectIndexStatsNoSize() => IndexStatsSql(withUsage: false);
+
+    // The index check: the named indexes of the redb tables of dbo (a heap has none). Key columns by key_ordinal, the
+    // INCLUDE list by index_column_id. SQL Server has no invalid index.
+    public string? Schema_SelectIndexShapes() =>
+        """
+        SELECT i.name                                       AS [Name],
+               t.name                                       AS [Table],
+               CAST(i.is_unique AS bit)                     AS [IsUnique],
+               (SELECT STRING_AGG(c.name, ',') WITHIN GROUP (ORDER BY ic.key_ordinal)
+                  FROM sys.index_columns ic JOIN sys.columns c ON c.object_id = ic.object_id AND c.column_id = ic.column_id
+                  WHERE ic.object_id = i.object_id AND ic.index_id = i.index_id AND ic.is_included_column = 0 AND ic.key_ordinal > 0)
+                                                            AS [KeyColumnsCsv],
+               (SELECT STRING_AGG(c.name, ',') WITHIN GROUP (ORDER BY ic.index_column_id)
+                  FROM sys.index_columns ic JOIN sys.columns c ON c.object_id = ic.object_id AND c.column_id = ic.column_id
+                  WHERE ic.object_id = i.object_id AND ic.index_id = i.index_id AND ic.is_included_column = 1)
+                                                            AS [IncludedColumnsCsv],
+               CAST(1 AS bit)                               AS [IsValid]
+        FROM sys.indexes i
+        JOIN sys.tables t ON t.object_id = i.object_id
+        WHERE SCHEMA_NAME(t.schema_id) = 'dbo' AND t.name LIKE '[_]%' AND i.type > 0 AND i.name IS NOT NULL
+          AND i.is_primary_key = 0 AND i.is_unique_constraint = 0
+        """;
 
     private static string IndexStatsSql(bool withUsage)
     {
@@ -1201,145 +1226,29 @@ public class MsSqlDialect : ISqlDialect
     // ============================================================
     // === QUERY PROVIDER SQL ===
     // ============================================================
-    // Legacy SP-based search path is removed. MSSql free path must use the
-    // v2-pvt pipeline (see redb.MSSql/sql/v2-pvt/). Throwing here makes any
-    // regression on MSSql free immediately visible in tests, mirroring the
-    // PostgreSQL pattern in PostgreSqlDialect.cs.
-    // MSSql Pro overrides the provider methods and never touches these.
-    // ------------------------------------------------------------
-    private const string LegacyMsSqlRemovedMsg =
-        "Legacy MSSql SQL path is removed. MSSql free provider must use the v2-pvt pipeline.";
 
-    public string Query_SearchObjectsFunction() =>
-        throw new NotSupportedException(LegacyMsSqlRemovedMsg + " (search_objects_with_facets)");
-
-    public string Query_SearchObjectsBaseFunction() =>
-        throw new NotSupportedException(LegacyMsSqlRemovedMsg + " (search_objects_with_facets_base)");
-
-    public string Query_SearchObjectsProjectionByPathsFunction() =>
-        throw new NotSupportedException(LegacyMsSqlRemovedMsg + " (search_objects_with_projection_by_paths)");
-
-    public string Query_SearchObjectsProjectionByIdsFunction() =>
-        throw new NotSupportedException(LegacyMsSqlRemovedMsg + " (search_objects_with_projection_by_ids)");
-
-    public string Query_SearchTreeObjectsFunction() =>
-        throw new NotSupportedException(LegacyMsSqlRemovedMsg + " (search_tree_objects_with_facets)");
-
-    public string Query_SearchTreeObjectsBaseFunction() =>
-        throw new NotSupportedException(LegacyMsSqlRemovedMsg + " (search_tree_objects_with_facets_base)");
-    
-    /// <summary>
-    /// MSSQL uses EXEC and OPENJSON for JSON parameters.
-    /// </summary>
-    public string Query_CountTemplate() =>
-        "SELECT JSON_VALUE({0}(@p0, @p1, NULL, NULL, NULL, @p2), '$.total_count')";
-    
-    /// <summary>
-    /// MSSQL uses EXEC for stored procedures. Procedure returns 'result' column.
-    /// </summary>
-    public string Query_SearchTemplate() =>
-        "EXEC {0} @p0, @p1, @p2, @p3, @p4, @p5";
-    
-    public string Query_SearchWithDistinctTemplate() =>
-        "EXEC {0} @p0, @p1, @p2, @p3, @p4, @p5, @p6";
-    
-    /// <summary>
-    /// MSSQL always uses the _base version; the C# side passes 8 params (the include_facets slot stays).
-    /// The _base procedure has dummy @include_facets param that is ignored.
-    /// </summary>
-    public string Query_SearchFullTemplate() =>
-        "EXEC {0} @p0, @p1, @p2, @p3, @p4, @p5, @p6, @p7";
-    
-    /// <summary>
-    /// MSSQL doesn't need explicit JSON cast - it's handled by function signature.
-    /// </summary>
-    public string Query_JsonCast() => "";
-    
-    /// <summary>
-    /// MSSQL uses STRING_SPLIT instead of array cast.
-    /// </summary>
-    public string Query_TextArrayCast() => "";
-    
-    public string Query_BigintArrayCast() => "";
-    
-    public string Query_ProjectionByPathsTemplate() =>
-        throw new NotSupportedException(LegacyMsSqlRemovedMsg + " (projection_by_paths template)");
-
-    public string Query_ProjectionByIdsTemplate(string structureIdsArray) =>
-        throw new NotSupportedException(LegacyMsSqlRemovedMsg + " (projection_by_ids template)");
-    
     public string Query_CheckPermissionSql() =>
         "SELECT CASE WHEN EXISTS(SELECT 1 FROM dbo.get_user_permissions_for_object(@p0, @p1) WHERE can_select = 1) THEN 1 ELSE 0 END as has_permission";
     
-    public string Query_AggregateBatchPreviewSql() =>
-        throw new NotSupportedException(LegacyMsSqlRemovedMsg + " (aggregate_batch_preview)");
-
-    public string Query_AggregateFieldSql() =>
-        throw new NotSupportedException(LegacyMsSqlRemovedMsg + " (aggregate_field)");
-
     public string Query_SqlPreviewTemplate() =>
         "EXEC {0} @p0, @p1, @p2, @p3, @p4, @p5, @p6";
 
-    public string Query_AggregateBatchSql() =>
-        throw new NotSupportedException(LegacyMsSqlRemovedMsg + " (aggregate_batch)");
+    /// <summary>
+    /// MSSQL: the descendants of the given objects down to depthLimit levels below them (WITH, without RECURSIVE).
+    /// </summary>
+    public string Query_GetDescendantIdsFromAncestorsSql(string idsString, int depthLimit) =>
+        $@"WITH descendants AS (
+            SELECT _id, 1 as level
+            FROM _objects
+            WHERE _id_parent IN ({idsString})
+            UNION ALL
+            SELECT o._id, d.level + 1
+            FROM _objects o
+            INNER JOIN descendants d ON o._id_parent = d._id
+            WHERE d.level < {depthLimit}
+        )
+        SELECT DISTINCT _id FROM descendants";
 
-    /// <summary>
-    /// Simple search for Delete operations - LEGACY. MSSql free must migrate to PVT pipeline.
-    /// </summary>
-    public string Query_SearchObjectsSimpleSql() =>
-        throw new NotSupportedException(LegacyMsSqlRemovedMsg + " (search_objects_simple)");
-
-    public string Query_AggregateGroupedSql() =>
-        throw new NotSupportedException(LegacyMsSqlRemovedMsg + " (aggregate_grouped)");
-
-    public string Query_WindowSql() =>
-        throw new NotSupportedException(LegacyMsSqlRemovedMsg + " (query_with_window)");
-    
-    /// <summary>
-    /// For Tree procedures, we use temp table to capture EXEC result and extract total_count.
-    /// </summary>
-    public string Query_TreeCountNormalSql(string functionName) =>
-        $@"CREATE TABLE #tmp_cnt (result NVARCHAR(MAX));
-        INSERT INTO #tmp_cnt EXEC {functionName} @p0, @p1, 1, 0, NULL, @p2;
-        SELECT CAST(JSON_VALUE(result, '$.total_count') AS INT) AS [Value] FROM #tmp_cnt;
-        DROP TABLE #tmp_cnt";
-    
-    public string Query_TreeSearchNormalSql(string functionName) =>
-        $"EXEC {functionName} @p0, @p1, @p2, @p3, @p4, @p5";
-    
-    /// <summary>
-    /// Tree search with parent_ids array (8 params).
-    /// </summary>
-    public string Query_TreeSearchWithParentIdsSql(string functionName) =>
-        $"EXEC {functionName} @p0, @p1, @p2, @p3, @p4, @p5, @p6, @p7";
-    
-    /// <summary>
-    /// HasAncestor with tree function (8 params) - MSSQL captures EXEC result in temp table.
-    /// </summary>
-    public string Query_HasAncestorTreeSql(string functionName) =>
-        $@"CREATE TABLE #tmp_result (result NVARCHAR(MAX));
-        INSERT INTO #tmp_result EXEC {functionName} @p0, @p1, @p2, NULL, 0, NULL, @p3, 10;
-        SELECT CAST(j.id AS NVARCHAR(20)) AS [Value] FROM #tmp_result CROSS APPLY OPENJSON(JSON_QUERY(result, '$.objects')) WITH (id BIGINT '$.id') j;
-        DROP TABLE #tmp_result";
-    
-    /// <summary>
-    /// HasAncestor with normal function (6 params) - MSSQL captures EXEC result in temp table.
-    /// </summary>
-    public string Query_HasAncestorNormalSql(string functionName) =>
-        $@"CREATE TABLE #tmp_result (result NVARCHAR(MAX));
-        INSERT INTO #tmp_result EXEC {functionName} @p0, @p1, NULL, 0, NULL, 10;
-        SELECT CAST(j.id AS NVARCHAR(20)) AS [Value] FROM #tmp_result CROSS APPLY OPENJSON(JSON_QUERY(result, '$.objects')) WITH (id BIGINT '$.id') j;
-        DROP TABLE #tmp_result";
-    
-    /// <summary>
-    /// HasDescendant with normal function (6 params) - MSSQL captures EXEC result in temp table.
-    /// </summary>
-    public string Query_HasDescendantSql(string functionName) =>
-        $@"CREATE TABLE #tmp_result (result NVARCHAR(MAX));
-        INSERT INTO #tmp_result EXEC {functionName} @p0, @p1, NULL, 0, NULL, 10;
-        SELECT CAST(j.id AS NVARCHAR(20)) AS [Value] FROM #tmp_result CROSS APPLY OPENJSON(JSON_QUERY(result, '$.objects')) WITH (id BIGINT '$.id') j;
-        DROP TABLE #tmp_result";
-    
     /// <summary>
     /// MSSQL: WITH (without RECURSIVE) for traversing ancestors.
     /// </summary>
@@ -1355,15 +1264,6 @@ public class MsSqlDialect : ISqlDialect
             WHERE a.level < {depthLimit}
         )
         SELECT DISTINCT _id FROM ancestors WHERE _id_parent IS NULL OR level > 0";
-    
-    /// <summary>
-    /// MSSQL: capture EXEC result and extract total_count.
-    /// </summary>
-    public string Query_TreeCountWithParentIdsSql(string functionName) =>
-        $@"CREATE TABLE #tmp_cnt (result NVARCHAR(MAX));
-        INSERT INTO #tmp_cnt EXEC {functionName} @p0, @p1, @p2, 1, 0, NULL, @p3, @p4;
-        SELECT CAST(JSON_VALUE(result, '$.total_count') AS INT) AS [Value] FROM #tmp_cnt;
-        DROP TABLE #tmp_cnt";
     
     /// <summary>
     /// MSSQL: Load objects by IDs as JSON using get_object_json function.
@@ -1383,8 +1283,6 @@ public class MsSqlDialect : ISqlDialect
     
     // MSSQL: Eager loading not implemented, always use _base (lazy) versions
     public string Query_SqlPreviewFunction() => "dbo.get_search_sql_preview_base";
-    
-    public string Query_TreeSqlPreviewFunction() => "dbo.get_search_tree_sql_preview_base";
     
     public string Query_TreeSqlPreviewBaseFunction() => "dbo.get_search_tree_sql_preview_base";
     
@@ -1449,19 +1347,19 @@ public class MsSqlDialect : ISqlDialect
         ORDER BY sub._ord
         """;
 
-    public string? Query_WrapPvtWithObjectJson(string innerSql, int maxDepth) =>
-        $"SELECT dbo.get_object_json(t.[_id], {maxDepth.ToString(System.Globalization.CultureInfo.InvariantCulture)}) AS [Value] FROM ({innerSql}) t";
-
     public string? Query_WrapPvtWithCount(string innerSql) =>
         $"SELECT CAST(COUNT(*) AS BIGINT) AS [Value] FROM ({innerSql}) t";
 
     public string? Query_WrapPvtWithExists(string innerSql) =>
         $"SELECT CASE WHEN EXISTS ({innerSql}) THEN 1 ELSE 0 END AS [Value]";
 
+    public string? Query_WrapPvtWithIds(string innerSql) =>
+        $"SELECT t.[_id] FROM (\n{innerSql}\n) t";
+
     public string? Query_PvtModuleVersionFunction() => "dbo.pvt_module_version";
 
     // Bump together with the literal RETURNed by dbo.pvt_module_version() in redb.MSSql/sql/v2-pvt/99_module_version.sql.
-    public string? Query_PvtRequiredVersion() => "0.2.40.2";
+    public string? Query_PvtRequiredVersion() => "0.2.50";
 
     // Created next to dbo.pvt_module_version() in 99_module_version.sql.
     public string? Query_PvtModuleCompatFunction() => "dbo.pvt_module_compat";

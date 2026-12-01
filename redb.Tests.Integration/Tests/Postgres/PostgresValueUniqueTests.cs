@@ -6,5 +6,5 @@ namespace redb.Tests.Integration.Tests.Postgres;
 [Collection("Postgres")]
 public class PostgresValueUniqueTests : ValueUniqueTestsBase
 {
-    public PostgresValueUniqueTests(PostgresFixture fixture) : base(fixture.Redb) { }
+    public PostgresValueUniqueTests(PostgresFixture fixture) : base(fixture.Redb, fixture.ServiceProvider) { }
 }

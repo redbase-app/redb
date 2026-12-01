@@ -177,15 +177,15 @@ public interface IRedbQueryable<TProps> where TProps : class, new()
     
     /// <summary>
     /// Filter by ancestors: find objects that have an ancestor of specified type matching condition.
-    /// The objects of <typeparamref name="TTarget"/> that match are looked for below the start of the query, and every
-    /// descendant of a match is returned, however deep it lies below that match.
+    /// The objects of <typeparamref name="TTarget"/> that match are looked for below the start of the query; an object
+    /// the query returns is kept when one of them lies at most <paramref name="maxDepth"/> levels above it.
     /// Supports polymorphic trees - can search for ancestors of different type.
     /// </summary>
     /// <typeparam name="TTarget">Ancestor type to search for (may differ from TProps)</typeparam>
     /// <param name="ancestorCondition">Condition for ancestor search</param>
-    /// <param name="maxDepth">How deep below the start of the query a matching ancestor is looked for (1 = its
-    /// children; null = the whole subtree). It does not limit the distance between the ancestor and the object
-    /// returned.</param>
+    /// <param name="maxDepth">How many levels up from the returned object the matching ancestor may lie (1 = its parent,
+    /// 2 = its parent or grandparent; null = any ancestor), as maxDepth of WhereHasDescendant counts down from the
+    /// object.</param>
     /// <returns>Query with ancestor filter</returns>
     IRedbQueryable<TProps> WhereHasAncestor<TTarget>(
         Expression<Func<TTarget, bool>> ancestorCondition, 

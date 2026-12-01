@@ -1,7 +1,7 @@
-﻿<Project Sdk="Microsoft.NET.Sdk">
+<Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <TargetFrameworks>net8.0;net9.0;net10.0</TargetFrameworks>
+    <TargetFrameworks>net10.0;net11.0</TargetFrameworks>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <RootNamespace>redb.MSSql</RootNamespace>
@@ -18,7 +18,12 @@
   </PropertyGroup>
   
   <ItemGroup>
-    <None Include="..\README.md" Pack="true" PackagePath="\" />
+    <None Include="$(RedbDbRoot)README.md" Pack="true" PackagePath="\" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- The Pro provider reads several result sets of one batch through the connection's internal batch method. -->
+    <InternalsVisibleTo Include="redb.MSSql.Pro, PublicKey=$(RedbProPublicKey)" />
   </ItemGroup>
 
   <ItemGroup>

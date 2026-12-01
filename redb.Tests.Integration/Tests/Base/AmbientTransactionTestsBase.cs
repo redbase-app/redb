@@ -39,6 +39,9 @@ public abstract class AmbientTransactionTestsBase : IAsyncLifetime
     /// <summary>Idempotent DDL of the probe table <c>ambient_tx_rows (tag)</c> in the provider's dialect.</summary>
     protected abstract string CreateProbeTableSql { get; }
 
+    /// <summary>A statement that runs for about two seconds in the provider's dialect and returns one number.</summary>
+    protected abstract string SlowStatementSql { get; }
+
     /// <summary>
     /// A standalone wrapper of this collection's database, outside DI. With <paramref name="differentSessionSettings"/>
     /// it carries a session setting the default one does not (lazy references on MSSQL and PostgreSQL, Unicode case
@@ -302,20 +305,22 @@ public abstract class AmbientTransactionTestsBase : IAsyncLifetime
     public async Task ConcurrentCommandsInOneTransaction_Fail()
     {
         // Owner decision P1: parallel branches in ONE transaction are not supported and must fail loudly,
-        // never write silently. Two dependent clones write at the same time.
+        // never write silently. Two dependent clones use the transaction's one connection at the same time.
         //
-        // The branches meet before EVERY insert, not only before the first. A collision is two commands
-        // in flight at once; on SQLite an insert takes microseconds, and two branches released only once
-        // could run their 200 inserts without ever overlapping under the load of a full run - the test
-        // then failed now and then. A branch that leaves (it collided, or failed) leaves the barrier too,
-        // so the other one never waits for it.
+        // The collision is forced, not hoped for: the first branch writes a row and then runs a statement of about
+        // two seconds; the second branch starts its command a quarter of a second after the first one announced its
+        // statement, so that statement is in flight on the shared connection. Two branches merely released together
+        // (a barrier before each of 200 inserts) overlapped only by chance: an insert takes microseconds on SQLite,
+        // and under the load of a full run the test failed now and then.
+        // What it guarantees: the second command meets the first one in flight unless the first one needed more than
+        // the quarter second just to start, a margin of the whole slow statement.
         var tag = NewTag();
         Exception? failure = null;
 
         try
         {
             using var tx = NewScope();
-            var meet = new Barrier(2);
+            var slowAnnounced = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var branches = Enumerable.Range(0, 2).Select(branch =>
             {
                 var dependent = Transaction.Current!.DependentClone(DependentCloneOption.BlockCommitUntilComplete);
@@ -326,16 +331,24 @@ public abstract class AmbientTransactionTestsBase : IAsyncLifetime
                         using var branchScope = new TransactionScope(dependent, TransactionScopeAsyncFlowOption.Enabled);
                         await using var scope = _services.CreateAsyncScope();
                         var redb = scope.ServiceProvider.GetRequiredService<IRedbService>();
-                        for (var i = 0; i < 200; i++)
+                        if (branch == 0)
                         {
-                            meet.SignalAndWait();
-                            await InsertRowAsync(redb, $"{tag}-{branch}-{i}");
+                            await InsertRowAsync(redb, $"{tag}-0");
+                            slowAnnounced.SetResult();
+                            await redb.Context.ExecuteScalarAsync<long>(SlowStatementSql);
+                        }
+                        else
+                        {
+                            await slowAnnounced.Task;
+                            await Task.Delay(250);
+                            await InsertRowAsync(redb, $"{tag}-1");
                         }
                         branchScope.Complete();
                     }
                     finally
                     {
-                        meet.RemoveParticipant();
+                        // A branch that fails before announcing must not leave the other waiting.
+                        slowAnnounced.TrySetResult();
                         dependent.Complete();
                     }
                 });

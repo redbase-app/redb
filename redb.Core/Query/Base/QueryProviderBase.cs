@@ -20,7 +20,7 @@ using redb.Core.Serialization;
 namespace redb.Core.Query.Base;
 
 /// <summary>
-/// Base query provider for executing LINQ queries via search_objects_with_facets.
+/// Base query provider for executing LINQ queries through the v2-pvt module of the dialect (pvt_build_query_sql).
 /// Database-specific implementations should inherit and provide ISqlDialect.
 /// </summary>
 public abstract partial class QueryProviderBase : IRedbQueryProvider, Grouping.IListItemKeySource
@@ -161,14 +161,22 @@ public abstract partial class QueryProviderBase : IRedbQueryProvider, Grouping.I
     }
 
     /// <summary>
-    /// Is there at least one object the query returns. The default is the count compared with
-    /// zero, which is what AnyAsync has always been; a provider that can stop at the first match
-    /// overrides it.
+    /// Is there at least one object the query returns: the inner statement of the v2-pvt module (no order, no page,
+    /// as a count reads it) under EXISTS, which stops at the first match. It used to count every match and compare
+    /// the count with zero. The queryable answers a paged query by its count and never asks this.
     /// </summary>
     protected virtual async Task<bool> ExecuteAnyAsync<TProps>(QueryContext<TProps> context, CancellationToken cancellationToken = default) where TProps : class, new()
     {
-        return await ExecuteCountAsync(context, cancellationToken) > 0;
+        RequirePvtPipeline(context, "AnyAsync");
+        var inner = await BuildPvtInnerSqlAsync(context, forCount: true);
+        var sql = _sql.Query_WrapPvtWithExists(inner)
+            ?? throw new InvalidOperationException("Query_WrapPvtWithExists returned null for a PVT-enabled dialect.");
+        return ExistsResult(await _context.ExecuteScalarAsync<object>(sql, System.Array.Empty<object>(), cancellationToken));
     }
+
+    /// <summary>The value of an EXISTS wrapper: a boolean on PostgreSQL, 1 or 0 on SQL Server and SQLite.</summary>
+    protected static bool ExistsResult(object? value)
+        => value is not null and not DBNull && Convert.ToBoolean(value, System.Globalization.CultureInfo.InvariantCulture);
 
     /// <summary>
     /// The provider compiles <see cref="LogicalOperator.NotTrue"/> over a filter on Props fields. AllAsync then asks
@@ -216,41 +224,22 @@ public abstract partial class QueryProviderBase : IRedbQueryProvider, Grouping.I
     /// </summary>
     protected virtual async Task<int> ExecuteCountAsync<TProps>(QueryContext<TProps> context, CancellationToken cancellationToken = default) where TProps : class, new()
     {
-        // v2-pvt path (free Postgres): build inner SQL via pvt_build_query_sql,
-        // then COUNT(*) it on the client side. Dialect that returns null falls
-        // through to the legacy search_objects_with_facets_base pipeline below.
-        if (CanUsePvtPipeline(context))
-        {
-            _logger?.LogDebug("PVT Count Query: SchemeId={SchemeId}", context.SchemeId);
-            return await ExecuteCountAsyncPvt(context, cancellationToken);
-        }
+        // The inner SQL comes from pvt_build_query_sql and is counted on the client side.
+        RequirePvtPipeline(context, "A count");
+        _logger?.LogDebug("PVT Count Query: SchemeId={SchemeId}", context.SchemeId);
+        return await ExecuteCountAsyncPvt(context, cancellationToken);
+    }
 
-        var facetFilters = _facetBuilder.BuildFacetFilters(context.Filter);
-        var orderByJson = BuildOrderByJson(context);
-
-        // OPTIMIZATION: ALWAYS use _base function for COUNT (faster, no Props needed)
-        var functionName = _sql.Query_SearchObjectsBaseFunction();
-
-        _logger?.LogDebug("LINQ Count Query: SchemeId={SchemeId}, Filters={Filters}, OrderBy={OrderBy}",
-            context.SchemeId, facetFilters, orderByJson);
-
-        var sqlWithParams = string.Format(_sql.Query_SearchTemplate(), functionName);
-        var result = await _context.QueryFirstOrDefaultAsync<SearchJsonResult>(sqlWithParams, new object[] { context.SchemeId, facetFilters, 0, 0, orderByJson ?? "null",
-            context.MaxRecursionDepth ?? 10 }, cancellationToken);
-
-                if (result?.result != null)
-        {
-            var jsonDoc = System.Text.Json.JsonDocument.Parse(result.result);
-            if (jsonDoc.RootElement.TryGetProperty("total_count", out var totalCountElement))
-            {
-                var count = totalCountElement.GetInt32();
-                _logger?.LogDebug("LINQ Count Result: {Count} objects found", count);
-                return count;
-            }
-        }
-
-        _logger?.LogDebug("LINQ Count Result: No result returned, count = 0");
-        return 0;
+    /// <summary>
+    /// A list read and a count run through the v2-pvt module of the dialect. The legacy search functions they fell back
+    /// to (search_objects_with_facets_base and the projection functions) are gone from every shipped dialect.
+    /// </summary>
+    private void RequirePvtPipeline<TProps>(QueryContext<TProps> context, string what) where TProps : class, new()
+    {
+        if (!CanUsePvtPipeline(context))
+            throw new NotSupportedException(
+                $"{what} reads through the v2-pvt module, and the dialect {_sql.GetType().Name} has none " +
+                "(Query_BuildPvtSqlFunction returns null).");
     }
 
     protected virtual async Task<object> ExecuteToListAsync<TProps>(QueryContext<TProps> context, Type propsType, CancellationToken cancellationToken = default) where TProps : class, new()
@@ -271,136 +260,11 @@ public abstract partial class QueryProviderBase : IRedbQueryProvider, Grouping.I
             return await ExecuteToListAsyncPvtProjection<TProps>(context, cancellationToken);
         }
 
-        // v2-pvt full-object path (free Postgres). Projection without native
-        // pvt_build_projection_sql falls through to this branch — the compiled
-        // selector then trims columns client-side from full RedbObject<T>s.
-        if (CanUsePvtPipeline(context))
-        {
-            _logger?.LogDebug("PVT ToList Query: SchemeId={SchemeId}", context.SchemeId);
-            return await ExecuteToListAsyncPvt<TProps>(context, propsType, cancellationToken);
-        }
-
-        var facetFilters = _facetBuilder.BuildFacetFilters(context.Filter);
-        var parameters = _facetBuilder.BuildQueryParameters(context.Limit, context.Offset);
-        var orderByJson = BuildOrderByJson(context);
-
-        // Choose function based on projection settings
-        // OPTIMIZATION: We ALWAYS use _base function for search (fast, without Props)
-        // Then load Props via LoadPropsForManyAsync with cache check
-        var hasFieldPaths = context.ProjectedFieldPaths != null && context.ProjectedFieldPaths.Count > 0;
-        var hasStructureIds = context.ProjectedStructureIds != null && context.ProjectedStructureIds.Count > 0;
-
-        // SQL function selection logic:
-        // 1. Projection with paths (PRIORITY) → search_objects_with_projection_by_paths
-        // 2. Projection with structure_ids (legacy) → search_objects_with_projection_by_ids
-        // 3. ALL OTHER CASES → search_objects_with_facets_base (fast, Props loaded separately)
-        string functionName;
-        bool useProjectionByPaths = false;
-        bool useProjectionByIds = false;
-
-        if (hasFieldPaths)
-        {
-            functionName = _sql.Query_SearchObjectsProjectionByPathsFunction();
-            useProjectionByPaths = true;
-        }
-        else if (hasStructureIds)
-        {
-            functionName = _sql.Query_SearchObjectsProjectionByIdsFunction();
-            useProjectionByIds = true;
-        }
-        else
-        {
-            // OPTIMIZATION: ALWAYS use _base function for fast search (without Props JSON)
-            // Props will be loaded separately via LoadPropsForManyAsync (with cache check)
-            functionName = _sql.Query_SearchObjectsBaseFunction();
-        }
-
-        _logger?.LogDebug("LINQ ToList Query: SchemeId={SchemeId}, Filters={Filters}, Limit={Limit}, Offset={Offset}, OrderBy={OrderBy}, ProjectionByPaths={ProjectionByPaths}, ProjectionByIds={ProjectionByIds}",
-            context.SchemeId, facetFilters, parameters.Limit?.ToString() ?? "NULL (all records)", parameters.Offset ?? 0, orderByJson, useProjectionByPaths, useProjectionByIds);
-
-        // ⏱MEASURING SQL QUERY TIME
-        var sqlTimer = System.Diagnostics.Stopwatch.StartNew();
-
-        SearchJsonResult? result;
-
-        if (useProjectionByPaths)
-        {
-            // Projection by text paths
-            var sqlWithParams = _sql.Query_ProjectionByPathsTemplate();
-            result = await _context.QueryFirstOrDefaultAsync<SearchJsonResult>(sqlWithParams, new object[] { context.SchemeId,
-                facetFilters,
-                context.ProjectedFieldPaths!.ToArray(),
-                parameters.Limit ?? int.MaxValue,
-                parameters.Offset ?? 0,
-                orderByJson ?? "null",
-                context.MaxRecursionDepth ?? 10 }, cancellationToken);
-        }
-        else if (useProjectionByIds)
-        {
-            // Projection by structure IDs (legacy)
-            var structureIdsArray = string.Join(",", context.ProjectedStructureIds!);
-            var sqlWithParams2 = _sql.Query_ProjectionByIdsTemplate(structureIdsArray);
-            result = await _context.QueryFirstOrDefaultAsync<SearchJsonResult>(sqlWithParams2, new object[] { context.SchemeId,
-                facetFilters,
-                parameters.Limit ?? int.MaxValue,
-                parameters.Offset ?? 0,
-                orderByJson ?? "null",
-                context.MaxRecursionDepth ?? 10 }, cancellationToken);
-        }
-        else
-        {
-            // OPTIMIZATION: ALWAYS use _base template (fast search without Props)
-            // Props will be loaded separately via LoadPropsForManyAsync (with cache check)
-            var sqlBase = string.Format(_sql.Query_SearchWithDistinctTemplate(), functionName);
-            result = await _context.QueryFirstOrDefaultAsync<SearchJsonResult>(sqlBase, new object[] { context.SchemeId,
-                facetFilters,
-                parameters.Limit ?? int.MaxValue,
-                parameters.Offset ?? 0,
-                orderByJson ?? "null",
-                context.MaxRecursionDepth ?? 10,
-                context.IsDistinct }, cancellationToken);
-        }
-
-        sqlTimer.Stop();
-        _logger?.LogDebug("SQL query ({FunctionName}) executed in {ElapsedMs} ms", functionName, sqlTimer.ElapsedMilliseconds);
-
-        if (result?.result != null)
-        {
-            _logger?.LogDebug("SQL RESPONSE: Received JSON with length {Length} characters", result.result.Length);
-            _logger?.LogDebug("SQL JSON: {JsonContent}", result.result);
-
-            var jsonDoc = System.Text.Json.JsonDocument.Parse(result.result);
-            if (jsonDoc.RootElement.TryGetProperty("objects", out var objectsElement))
-            {
-                var objectsJson = objectsElement.GetRawText();
-                _logger?.LogDebug("OBJECTS JSON: {ObjectsJson}", objectsJson);
-
-                var objects = System.Text.Json.JsonSerializer.Deserialize<System.Text.Json.JsonElement[]>(objectsJson);
-
-                _logger?.LogDebug("SQL RESULT: {Count} objects received from the database", objects?.Length ?? 0);
-
-                // PROJECTION: Convert flat paths to hierarchy ONLY for by_ids
-                // by_paths already returns hierarchical JSON from SQL (uses build_hierarchical_properties_optimized)
-                if (useProjectionByIds && !useProjectionByPaths && objects != null)
-                {
-                    objects = ConvertFlatPropertiesToHierarchy(objects);
-                }
-
-                // Results materialization from JSON objects
-                var materializationResult = await MaterializeResultsFromJson<TProps>(objects, context, cancellationToken);
-
-                _logger?.LogDebug("TOTAL ToListAsync: SQL ({SqlMs} ms) + materialization + Props = full cycle", sqlTimer.ElapsedMilliseconds);
-
-                return materializationResult;
-            }
-        }
-        else
-        {
-            _logger?.LogWarning("SQL RESULT IS EMPTY: result?.result == null");
-        }
-
-        _logger?.LogDebug("LINQ ToList Result: No objects returned, returning empty list");
-        return new List<RedbObject<TProps>>();
+        // The full-object read. A projection the module cannot build natively reads whole objects here, and the
+        // compiled selector trims them on the client side.
+        RequirePvtPipeline(context, "A list read");
+        _logger?.LogDebug("PVT ToList Query: SchemeId={SchemeId}", context.SchemeId);
+        return await ExecuteToListAsyncPvt<TProps>(context, propsType, cancellationToken);
     }
 
     private async Task<List<RedbObject<TProps>>> MaterializeResultsFromJson<TProps>(System.Text.Json.JsonElement[] objects, QueryContext<TProps> context, CancellationToken cancellationToken = default)
@@ -474,7 +338,7 @@ public abstract partial class QueryProviderBase : IRedbQueryProvider, Grouping.I
         }
 
         // OPTIMIZATION: Two-phase loading strategy
-        // Phase 1: Fast search via search_objects_with_facets_base (already done above)
+        // Phase 1: the objects without their Props (already done above)
         // Phase 2: Load Props via LoadPropsForManyAsync (with cache check)
         //
 
@@ -498,7 +362,7 @@ public abstract partial class QueryProviderBase : IRedbQueryProvider, Grouping.I
             _logger?.LogDebug("Props loaded via batch (with cache check) in {ElapsedMs} ms", propsLoadTimer.ElapsedMilliseconds);
         }
 
-        // DISTINCT is now performed at the SQL level via search_objects_with_facets_base(..., distinct_hash=true)
+        // DISTINCT is performed by the SQL statement
         // No need to filter in memory!
 
         return materializedResults;
@@ -526,11 +390,10 @@ public abstract partial class QueryProviderBase : IRedbQueryProvider, Grouping.I
     }
 
     // ============================================================
-    // === v2-pvt PIPELINE (free Postgres path) ===
+    // === v2-pvt PIPELINE ===
     // Two-step search: ask the DB to BUILD the inner _id-list SQL via
-    // pvt_build_query_sql(), then wrap on the client side. Dialect that
-    // does not support v2-pvt (Query_BuildPvtSqlFunction() == null)
-    // routes back to the legacy search_objects_with_facets pipeline.
+    // pvt_build_query_sql(), then wrap on the client side. A dialect without
+    // the module (Query_BuildPvtSqlFunction() == null) cannot list or count.
     // ============================================================
 
     /// <summary>
@@ -803,14 +666,6 @@ public abstract partial class QueryProviderBase : IRedbQueryProvider, Grouping.I
     private sealed class StringValue
     {
         public string Value { get; set; } = string.Empty;
-    }
-
-    /// <summary>
-    /// Result of the search_objects_with_facets function (returns jsonb)
-    /// </summary>
-    private class SearchJsonResult
-    {
-        public string result { get; set; } = string.Empty; // Lowercase for PostgreSQL
     }
 
     /// <summary>
@@ -1156,39 +1011,13 @@ public abstract partial class QueryProviderBase : IRedbQueryProvider, Grouping.I
     }
 
     /// <summary>
-    /// Returns SQL query for aggregation (for debugging)
-    /// Similar to ToQueryString() from EF Core
+    /// SQL preview of an AggregateAsync selector (ToAggregateSqlStringAsync): the statement the provider runs for it.
+    /// Every provider builds it from <see cref="ParseAggregateRequests"/>, the requests the execution reads.
     /// </summary>
-    public virtual async Task<string> GetAggregateSqlPreviewAsync<TProps, TResult>(
+    public abstract Task<string> GetAggregateSqlPreviewAsync<TProps, TResult>(
         QueryContext<TProps> context,
         System.Linq.Expressions.Expression<Func<RedbObject<TProps>, TResult>> selector, CancellationToken cancellationToken = default)
-        where TProps : class, new()
-    {
-        // Parse expression using the same method as in RedbQueryable
-        var aggregations = ParseAggregateExpressionForPreview(selector);
-
-        // Form JSON for SQL function
-        var aggregationsJson = System.Text.Json.JsonSerializer.Serialize(
-            aggregations.Select(a => new { field = a.FieldPath, func = a.Function, alias = a.Alias }));
-
-        // Get filter
-        var filterJson = _facetBuilder.BuildFacetFilters(context.Filter);
-
-        _logger?.LogDebug("Getting Aggregate SQL Preview: SchemeId={SchemeId}, Aggregations={Aggs}",
-            context.SchemeId, aggregationsJson);
-
-        // If filter is empty — pass NULL (not string "null")
-        object? filterParam = (filterJson == "{}" || string.IsNullOrEmpty(filterJson))
-            ? DBNull.Value
-            : filterJson;
-
-        var result = await _context.QueryFirstOrDefaultAsync<SqlPreviewResult>(
-            _sql.Query_AggregateBatchPreviewSql(), new object[] { context.SchemeId,
-            aggregationsJson,
-            filterParam }, cancellationToken);
-
-        return result?.sql_preview ?? "-- SQL preview not available";
-    }
+        where TProps : class, new();
 
     /// <summary>
     /// The aggregate requests of an AggregateAsync selector, read as the execution reads them
@@ -1198,106 +1027,6 @@ public abstract partial class QueryProviderBase : IRedbQueryProvider, Grouping.I
         => AggregateSelectorParser.Parse(selector);
 
     /// <summary>
-    /// Parses aggregate expression for preview (simplified version from RedbQueryable)
-    /// </summary>
-    protected List<(string Alias, string FieldPath, string Function)> ParseAggregateExpressionForPreview<TProps, TResult>(
-        System.Linq.Expressions.Expression<Func<RedbObject<TProps>, TResult>> selector)
-        where TProps : class, new()
-    {
-        var result = new List<(string Alias, string FieldPath, string Function)>();
-
-        if (selector.Body is System.Linq.Expressions.NewExpression newExpr)
-        {
-            for (int i = 0; i < newExpr.Arguments.Count; i++)
-            {
-                var arg = newExpr.Arguments[i];
-                var propName = newExpr.Members?[i].Name ?? $"Item{i}";
-
-                if (arg is System.Linq.Expressions.MethodCallExpression methodCall &&
-                    methodCall.Method.DeclaringType?.Name == "Agg")
-                {
-                    var funcName = methodCall.Method.Name switch
-                    {
-                        "Sum" => "SUM",
-                        "Average" => "AVG",
-                        "Min" => "MIN",
-                        "Max" => "MAX",
-                        "Count" => "COUNT",
-                        _ => methodCall.Method.Name.ToUpper()
-                    };
-
-                    string fieldPath = "*";
-                    if (methodCall.Arguments.Count > 0)
-                    {
-                        fieldPath = ExtractFieldPathForPreview(methodCall.Arguments[0]);
-                    }
-
-                    result.Add((propName, fieldPath, funcName));
-                }
-            }
-        }
-
-        return result;
-    }
-
-    /// <summary>
-    /// Extracts field path from expression (for preview)
-    /// </summary>
-    private string ExtractFieldPathForPreview(System.Linq.Expressions.Expression expr)
-    {
-        var parts = new List<string>();
-        ExtractFieldPathRecursiveForPreview(expr, parts);
-        return string.Join(".", parts);
-    }
-
-    private void ExtractFieldPathRecursiveForPreview(System.Linq.Expressions.Expression? expr, List<string> parts)
-    {
-        if (expr == null) return;
-
-        switch (expr)
-        {
-            case System.Linq.Expressions.MemberExpression member:
-                if (member.Member.Name != "Props")
-                    parts.Insert(0, member.Member.Name);
-                ExtractFieldPathRecursiveForPreview(member.Expression, parts);
-                break;
-
-            case System.Linq.Expressions.BinaryExpression { NodeType: System.Linq.Expressions.ExpressionType.ArrayIndex } arrayIndex:
-                ExtractFieldPathRecursiveForPreview(arrayIndex.Left, parts);
-                if (arrayIndex.Right is System.Linq.Expressions.ConstantExpression indexConst && parts.Count > 0)
-                {
-                    var index = Convert.ToInt32(indexConst.Value);
-                    parts[^1] = $"{parts[^1]}[{index}]";
-                }
-                break;
-
-            case System.Linq.Expressions.MethodCallExpression { Method.Name: "Select" } selectCall:
-                ExtractFieldPathRecursiveForPreview(selectCall.Arguments[0], parts);
-                if (parts.Count > 0) parts[^1] = $"{parts[^1]}[]";
-                if (selectCall.Arguments.Count > 1 &&
-                    selectCall.Arguments[1] is System.Linq.Expressions.LambdaExpression lambda)
-                {
-                    var innerParts = new List<string>();
-                    ExtractFieldPathRecursiveForPreview(lambda.Body, innerParts);
-                    parts.AddRange(innerParts);
-                }
-                break;
-
-            case System.Linq.Expressions.MethodCallExpression { Method.Name: "Sum" or "Average" or "Min" or "Max" } linqAggCall:
-                ExtractFieldPathRecursiveForPreview(linqAggCall.Arguments[0], parts);
-                if (parts.Count > 0) parts[^1] = $"{parts[^1]}[]";
-                if (linqAggCall.Arguments.Count > 1 &&
-                    linqAggCall.Arguments[1] is System.Linq.Expressions.LambdaExpression aggLambda)
-                {
-                    var innerParts = new List<string>();
-                    ExtractFieldPathRecursiveForPreview(aggLambda.Body, innerParts);
-                    parts.AddRange(innerParts);
-                }
-                break;
-        }
-    }
-
-    /// <summary>
     /// Access rights check result
     /// </summary>
     private class PermissionCheckResult
@@ -1305,10 +1034,11 @@ public abstract partial class QueryProviderBase : IRedbQueryProvider, Grouping.I
         public bool HasPermission { get; set; }
     }
 
-    // ===== AGGREGATIONS (EAV) =====
+    // ===== AGGREGATIONS =====
 
     /// <summary>
-    /// Perform aggregation on EAV field (SQL strategy)
+    /// One aggregate over a redb field: the batch aggregate with one request, as MSSQL Free runs it. It asked the legacy
+    /// aggregate_field function, which no shipped dialect has, and threw on PostgreSQL and SQLite Free.
     /// </summary>
     public virtual async Task<decimal?> ExecuteAggregateAsync(
         long schemeId,
@@ -1316,100 +1046,20 @@ public abstract partial class QueryProviderBase : IRedbQueryProvider, Grouping.I
         AggregateFunction function,
         string? filterJson = null, CancellationToken cancellationToken = default)
     {
-        _logger?.LogDebug("AGGREGATION: SchemeId={SchemeId}, Field={Field}, Function={Function}, Filter={Filter}",
-            schemeId, fieldPath, function, filterJson ?? "null");
-
-        var timer = System.Diagnostics.Stopwatch.StartNew();
-
-        try
-        {
-            // SQL function aggregate_field(scheme_id, field_path, function_name, filter_json)
-            var functionName = function switch
-            {
-                AggregateFunction.Sum => "SUM",
-                AggregateFunction.Average => "AVG",
-                AggregateFunction.Min => "MIN",
-                AggregateFunction.Max => "MAX",
-                AggregateFunction.Count => "COUNT",
-                _ => throw new NotSupportedException($"Aggregation function {function} is not supported")
-            };
-
-            var result = await _context.QueryFirstOrDefaultAsync<AggregateDecimalResult>(
-                _sql.Query_AggregateFieldSql(), new object[] { schemeId,
-                fieldPath,
-                functionName,
-                filterJson ?? "null" }, cancellationToken);
-
-            timer.Stop();
-            _logger?.LogDebug("AGGREGATION {Function}({Field}) = {Result} in {ElapsedMs} ms",
-                function, fieldPath, result?.result, timer.ElapsedMilliseconds);
-
-            return result?.result;
-        }
-        catch (Exception ex)
-        {
-            timer.Stop();
-            _logger?.LogError(ex, "AGGREGATION ERROR: {Function}({Field}) in {ElapsedMs} ms",
-                function, fieldPath, timer.ElapsedMilliseconds);
-            throw;
-        }
+        var request = new AggregateRequest { FieldPath = fieldPath ?? string.Empty, Function = function, Alias = "value" };
+        var batch = await ExecuteAggregateBatchAsync(schemeId, new[] { request }, filterJson, cancellationToken);
+        return batch.Values.TryGetValue("value", out var raw) && raw is not null
+            ? Convert.ToDecimal(raw, System.Globalization.CultureInfo.InvariantCulture)
+            : null;
     }
 
     /// <summary>
-    /// Perform batch aggregation — ONE SQL query for all aggregations!
+    /// Batch aggregation with a facet-JSON filter: one statement for all requests, built by the provider.
     /// </summary>
-    public virtual async Task<AggregateResult> ExecuteAggregateBatchAsync(
+    public abstract Task<AggregateResult> ExecuteAggregateBatchAsync(
         long schemeId,
         IEnumerable<AggregateRequest> requests,
-        string? filterJson = null, CancellationToken cancellationToken = default)
-    {
-        var result = new AggregateResult();
-        var requestList = requests.ToList();
-
-        _logger?.LogDebug("BATCH AGGREGATION (1 SQL): SchemeId={SchemeId}, Requests={Count}", schemeId, requestList.Count);
-
-        // Form JSON array of aggregations
-        var aggregationsJson = System.Text.Json.JsonSerializer.Serialize(
-            requestList.Select(r => new
-            {
-                field = r.FieldPath,
-                func = r.Function switch
-                {
-                    AggregateFunction.Sum => "SUM",
-                    AggregateFunction.Average => "AVG",  // PostgreSQL uses AVG, not AVERAGE!
-                    AggregateFunction.Min => "MIN",
-                    AggregateFunction.Max => "MAX",
-                    AggregateFunction.Count => "COUNT",
-                    _ => r.Function.ToString().ToUpper()
-                },
-                alias = r.Alias ?? $"{r.Function}_{r.FieldPath}"
-            })
-        );
-
-        // ONE SQL query!
-        var jsonResult = await _context.ExecuteJsonAsync(
-            _sql.Query_AggregateBatchSql(), new object[] { schemeId,
-            aggregationsJson,
-            (object?)filterJson ?? DBNull.Value }, cancellationToken);
-
-        if (!string.IsNullOrEmpty(jsonResult))
-        {
-            var dict = System.Text.Json.JsonSerializer.Deserialize<Dictionary<string, System.Text.Json.JsonElement>>(jsonResult);
-            if (dict != null)
-            {
-                foreach (var kv in dict)
-                {
-                    result.Values[kv.Key] = kv.Value.ValueKind == System.Text.Json.JsonValueKind.Number
-                        ? kv.Value.GetDecimal()
-                        : null;
-                }
-            }
-        }
-
-        _logger?.LogDebug("BATCH RESULT: {Result}", System.Text.Json.JsonSerializer.Serialize(result.Values));
-
-        return result;
-    }
+        string? filterJson = null, CancellationToken cancellationToken = default);
 
     /// <summary>
     /// Execute single-field aggregation with FilterExpression (Pro version).
@@ -1438,54 +1088,7 @@ public abstract partial class QueryProviderBase : IRedbQueryProvider, Grouping.I
         return await ExecuteAggregateBatchAsync(schemeId, requests, filterJson);
     }
 
-    /// <summary>
-    /// Aggregation result (decimal)
-    /// </summary>
-    private class AggregateDecimalResult
-    {
-        public decimal? result { get; set; }
-    }
-
     // ===== DELETE =====
-
-    /// <summary>
-    /// Delete objects by filter.
-    /// </summary>
-    public virtual async Task<int> ExecuteDeleteAsync(long schemeId, string? filterJson = null, CancellationToken cancellationToken = default)
-    {
-        // 1. Get IDs of objects by filter via search_objects
-        var jsonResult = await _context.ExecuteJsonAsync(
-            _sql.Query_SearchObjectsSimpleSql(), new object[] { schemeId,
-            (object?)filterJson ?? DBNull.Value }, cancellationToken);
-
-        if (string.IsNullOrEmpty(jsonResult))
-            return 0;
-
-        // 2. Parse JSON result to get IDs
-        var jsonDoc = JsonDocument.Parse(jsonResult);
-        var objectIds = new List<long>();
-
-        if (jsonDoc.RootElement.TryGetProperty("objects", out var objectsArray))
-        {
-            foreach (var obj in objectsArray.EnumerateArray())
-            {
-                if (obj.TryGetProperty("id", out var idProp))
-                {
-                    objectIds.Add(idProp.GetInt64());
-                }
-            }
-        }
-
-        if (objectIds.Count == 0)
-            return 0;
-
-        // 3. Delete via dialect-specific SQL (MSSQL uses delete_objects_cascade, Postgres uses ANY)
-        var deletedCount = await redb.Core.Providers.Base.ObjectDeleteByIds.RunAsync(_context, _sql, objectIds.ToArray(), cancellationToken);
-
-        _logger?.LogDebug("DELETE: Deleted {Count} objects by filter", deletedCount);
-
-        return deletedCount;
-    }
 
     /// <summary>
     /// Delete objects by FilterExpression. Pro builds its own DELETE; Free reads the ids through the v2-pvt module, as
@@ -1510,7 +1113,9 @@ public abstract partial class QueryProviderBase : IRedbQueryProvider, Grouping.I
         if (string.IsNullOrWhiteSpace(inner))
             throw new InvalidOperationException("pvt_build_query_sql returned an empty SQL string for scheme " + schemeId + ".");
 
-        var ids = await _context.QueryScalarListAsync<long>("SELECT t._id FROM (\n" + inner + "\n) t", System.Array.Empty<object>(), cancellationToken);
+        var idsSql = _sql.Query_WrapPvtWithIds(inner)
+            ?? throw new InvalidOperationException("Query_WrapPvtWithIds returned null for a PVT-enabled dialect.");
+        var ids = await _context.QueryScalarListAsync<long>(idsSql, System.Array.Empty<object>(), cancellationToken);
         if (ids.Count == 0)
             return 0;
 

@@ -12,6 +12,8 @@ namespace redb.Core.Query.Models;
 /// <param name="ListItemProp">For ListItem fields: which property (Id, Value, Alias)</param>
 /// <param name="DictKey">For Dictionary fields: the key (e.g., "home" for PhoneBook["home"])</param>
 /// <param name="ParentStructureId">For nested Dictionary fields: parent structure ID for JOIN via _array_parent_id</param>
+/// <param name="ElementOfArrayStructureId">For a field of an element of an array of classes (<c>Rows[].Kind</c>): the
+/// structure of that array. Such a field is not a pivot column; a condition reads it under the element row.</param>
 public record FieldInfo(
     long StructureId,
     string DbType,
@@ -20,14 +22,7 @@ public record FieldInfo(
     bool IsArray = false,
     ListItemProperty? ListItemProp = null,
     string? DictKey = null,
-    long? ParentStructureId = null
-)
-{
-    /// <summary>
-    /// For a field of an element of an array of classes (<c>Rows[].Kind</c>): the structure of that array. Such a field
-    /// is not a pivot column; a condition reads it under the element row. An init property, so the constructor stays as it was
-    /// in 4.7.4.
-    /// </summary>
-    public long? ElementOfArrayStructureId { get; init; }
-}
+    long? ParentStructureId = null,
+    long? ElementOfArrayStructureId = null
+);
 

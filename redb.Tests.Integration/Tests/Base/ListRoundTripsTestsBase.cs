@@ -90,6 +90,59 @@ public abstract class ListRoundTripsTestsBase
         countTrips.Should().Be(1);
     }
 
+    /// <summary>
+    /// The commands of a projection that reads Props fields, as before base-field projections lost their scheme read: one
+    /// more than a list on every engine (PostgreSQL and SQL Server 3, SQLite with its separate hash read 4).
+    /// </summary>
+    protected virtual int PropsProjectionCommands => ListCommands + 1;
+
+    public sealed class BaseRow
+    {
+        public long Id { get; set; }
+        public string? Name { get; set; }
+    }
+
+    public sealed class PropsRow
+    {
+        public string? Name { get; set; }
+        public int Number { get; set; }
+    }
+
+    /// <summary>
+    /// A projection of base fields only reads no value row and needs nothing of the scheme: the page is its one statement.
+    /// A projection that reads a Props member still checks the scheme as a list does.
+    /// </summary>
+    [Fact]
+    public async Task BaseFieldProjection_IsOneStatement_AndAPropsProjectionChecksTheScheme()
+    {
+        var run = Guid.NewGuid().ToString("N")[..8];
+        await using var sp = Build($"round-trips-proj-{run}");
+        var redb = sp.GetRequiredService<IRedbService>();
+        await redb.InitializeAsync(ensureCreated: true);
+        await redb.SyncSchemeAsync<TripPropsV1>();
+        await redb.SaveAsync(Enumerable.Range(1, 3).Select(i => (IRedbObject)new RedbObject<TripPropsV1>
+            { name = $"proj-{run}-{i}", Props = new TripPropsV1 { Tag = run, Number = i } }).ToList());
+
+        Task<List<BaseRow>> BaseOnly() => redb.Query<TripPropsV1>().Where(p => p.Tag == run).OrderBy(p => p.Number)
+            .Select(o => new BaseRow { Id = o.id, Name = o.name }).ToListAsync();
+        Task<List<PropsRow>> WithProps() => redb.Query<TripPropsV1>().Where(p => p.Tag == run).OrderBy(p => p.Number)
+            .Select(o => new PropsRow { Name = o.name, Number = o.Props.Number }).ToListAsync();
+
+        // First calls read what any first call reads; the same calls again are counted.
+        (await BaseOnly()).Should().HaveCount(3);
+        (await WithProps()).Should().HaveCount(3);
+
+        List<BaseRow> names = [];
+        var baseTrips = await CountRoundTripsAsync(async () => names = await BaseOnly());
+        names.Select(n => n.Name).Should().Equal($"proj-{run}-1", $"proj-{run}-2", $"proj-{run}-3");
+        baseTrips.Should().Be(1, "base fields come with the page: no scheme read, no value rows");
+
+        List<PropsRow> numbers = [];
+        var propsTrips = await CountRoundTripsAsync(async () => numbers = await WithProps());
+        numbers.Select(n => n.Number).Should().Equal(1, 2, 3);
+        propsTrips.Should().Be(PropsProjectionCommands, "a Props member is read by the scheme, checked as a list checks it");
+    }
+
     [Fact]
     public async Task EmptyPage_IsOneRoundTrip()
     {

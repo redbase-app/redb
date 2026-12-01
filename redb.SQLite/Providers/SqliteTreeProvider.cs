@@ -26,7 +26,8 @@ public class SqliteTreeProvider : TreeProviderBase
         IRedbSecurityContext securityContext,
         ISchemeSyncProvider schemeSyncProvider,
         RedbServiceConfiguration? configuration = null,
-        ILogger? logger = null)
+        ILogger? logger = null,
+        redb.Core.Interception.RedbSaveInterceptorPipeline? saveInterceptors = null)
         : base(
             context,
             objectStorage,
@@ -36,7 +37,8 @@ public class SqliteTreeProvider : TreeProviderBase
             schemeSyncProvider,
             new SqliteDialect(),
             configuration,
-            logger)
+            logger,
+            saveInterceptors)
     {
     }
 }

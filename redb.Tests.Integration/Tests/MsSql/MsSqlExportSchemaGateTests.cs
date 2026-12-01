@@ -64,6 +64,7 @@ public class MsSqlExportSchemaGateTests : ExportSchemaGateTestsBase, IAsyncLifet
 
     protected override async Task StageOlderAsync(string cs)
     {
+        await ExecuteAsync(cs, "ALTER TABLE _schemes DROP COLUMN _renamed_from; ALTER TABLE _structures DROP COLUMN _renamed_from;");
         await ExecuteAsync(cs, """
             ALTER FUNCTION dbo.pvt_module_version() RETURNS nvarchar(50) WITH SCHEMABINDING
             AS BEGIN RETURN N'0.0.1'; END

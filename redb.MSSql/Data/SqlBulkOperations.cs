@@ -24,19 +24,53 @@ public class SqlBulkOperations : IBulkOperations
     }
 
     /// <summary>
-    /// Bulk insert objects using SqlBulkCopy.
+    /// Up to this many rows an insert runs as parameterized multi-row INSERT statements, above it through SqlBulkCopy.
+    /// <para>
+    /// The foreign keys of a bulk load (<c>_values._id_object</c>, <c>_objects._id_parent</c> to <c>PK__objects</c>)
+    /// are validated by a plan built for a load of unknown size, which reads <c>PK__objects</c> beyond the keys the load
+    /// names and waits for the rows of concurrent writers: two writers that each hold their own new object wait for
+    /// each other's, a deadlock between saves of different objects. An INSERT of a few rows validates by a seek per key
+    /// and touches only the rows it references. A larger load keeps SqlBulkCopy: measured on SQL Server 2022, the
+    /// statements are faster up to a few hundred rows (one object of about 70 values, 50 objects of 4 values) and
+    /// slower from several hundred (10 objects, about 700 values), where compiling statements of 2000 parameters
+    /// outweighs the bulk load.
+    /// </para>
+    /// </summary>
+    internal const int InsertByStatementMaxRows = 250;
+
+    // SQL Server allows 2100 parameters per command.
+    private const int ObjectColumns = 22;
+    private const int ValueColumns = 16;
+    private const int ObjectRowsPerStatement = 2000 / ObjectColumns;
+    private const int ValueRowsPerStatement = 2000 / ValueColumns;
+
+    /// <summary>
+    /// Bulk insert objects: statements for a small set, SqlBulkCopy for a large one (<see cref="InsertByStatementMaxRows"/>).
     /// </summary>
     public async Task BulkInsertObjectsAsync(IEnumerable<RedbObjectRow> objects, CancellationToken cancellationToken = default)
     {
         var objectsList = objects.ToList();
         if (objectsList.Count == 0) return;
-        
+
+        if (objectsList.Count <= InsertByStatementMaxRows)
+        {
+            await _db.ExecuteAtomicAsync(async () =>
+            {
+                foreach (var chunk in objectsList.Chunk(ObjectRowsPerStatement))
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    await InsertObjectsByStatementAsync(chunk, cancellationToken);
+                }
+            });
+            return;
+        }
+
         await _db.ExecuteAtomicAsync(async () =>
         {
             var conn = (SqlConnection)await _db.GetUnderlyingConnectionAsync();
             var transaction = (_db.CurrentTransaction as SqlRedbTransaction)?.SqlTransaction;
             
-            using var bulkCopy = new SqlBulkCopy(conn, SqlBulkCopyOptions.Default, transaction)
+            using var bulkCopy = new SqlBulkCopy(conn, SqlBulkCopyOptions.FireTriggers | SqlBulkCopyOptions.CheckConstraints, transaction)
             {
                 DestinationTableName = "_objects",
                 BatchSize = 5000
@@ -49,19 +83,33 @@ public class SqlBulkOperations : IBulkOperations
     }
 
     /// <summary>
-    /// Bulk insert values using SqlBulkCopy.
+    /// Bulk insert values: statements for a small set, SqlBulkCopy for a large one (<see cref="InsertByStatementMaxRows"/>).
+    /// The rows keep their order, array parents before their elements.
     /// </summary>
     public async Task BulkInsertValuesAsync(IEnumerable<RedbValue> values, CancellationToken cancellationToken = default)
     {
         var valuesList = values.ToList();
         if (valuesList.Count == 0) return;
-        
+
+        if (valuesList.Count <= InsertByStatementMaxRows)
+        {
+            await _db.ExecuteAtomicAsync(async () =>
+            {
+                foreach (var chunk in valuesList.Chunk(ValueRowsPerStatement))
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    await InsertValuesByStatementAsync(chunk, cancellationToken);
+                }
+            });
+            return;
+        }
+
         await _db.ExecuteAtomicAsync(async () =>
         {
             var conn = (SqlConnection)await _db.GetUnderlyingConnectionAsync();
             var transaction = (_db.CurrentTransaction as SqlRedbTransaction)?.SqlTransaction;
             
-            using var bulkCopy = new SqlBulkCopy(conn, SqlBulkCopyOptions.Default, transaction)
+            using var bulkCopy = new SqlBulkCopy(conn, SqlBulkCopyOptions.FireTriggers | SqlBulkCopyOptions.CheckConstraints, transaction)
             {
                 DestinationTableName = "_values",
                 BatchSize = 10000
@@ -327,6 +375,106 @@ public class SqlBulkOperations : IBulkOperations
             }
         }, cancellationToken);
     }
+
+    // === INSERT BY STATEMENT (small sets, see InsertByStatementMaxRows) ===
+
+    private async Task InsertObjectsByStatementAsync(RedbObjectRow[] rows, CancellationToken cancellationToken)
+    {
+        var sb = new StringBuilder();
+        var parameters = new List<object>(rows.Length * ObjectColumns);
+
+        sb.AppendLine("INSERT INTO _objects (_id, _id_parent, _id_scheme, _name, _id_owner, _id_who_change, _date_create,");
+        sb.AppendLine("    _date_modify, _date_begin, _date_complete, _key, _value_long, _value_string, _value_guid, _value_bool,");
+        sb.AppendLine("    _value_double, _value_numeric, _value_datetime, _value_bytes, _note, _hash, _value_unique)");
+        sb.Append("VALUES");
+
+        for (var i = 0; i < rows.Length; i++)
+        {
+            var obj = rows[i];
+            var p = i * ObjectColumns;
+            if (i > 0) sb.Append(',');
+            sb.Append($"\n    (@p{p}, @p{p + 1}, @p{p + 2}, @p{p + 3}, @p{p + 4}, @p{p + 5}, @p{p + 6}, @p{p + 7}, @p{p + 8}, ");
+            sb.Append($"@p{p + 9}, @p{p + 10}, @p{p + 11}, @p{p + 12}, @p{p + 13}, @p{p + 14}, @p{p + 15}, @p{p + 16}, ");
+            sb.Append($"@p{p + 17}, @p{p + 18}, @p{p + 19}, @p{p + 20}, @p{p + 21})");
+
+            parameters.Add(Long(obj.Id));
+            parameters.Add(Long(obj.IdParent));
+            parameters.Add(Long(obj.IdScheme));
+            parameters.Add(Text(obj.Name));
+            parameters.Add(Long(obj.IdOwner));
+            parameters.Add(Long(obj.IdWhoChange));
+            parameters.Add(Moment(obj.DateCreate));
+            parameters.Add(Moment(obj.DateModify));
+            parameters.Add(Moment(obj.DateBegin));
+            parameters.Add(Moment(obj.DateComplete));
+            parameters.Add(Long(obj.Key));
+            parameters.Add(Long(obj.ValueLong));
+            parameters.Add(Text(obj.ValueString));
+            parameters.Add(Uuid(obj.ValueGuid));
+            parameters.Add(Bit(obj.ValueBool));
+            parameters.Add(Float(obj.ValueDouble));
+            parameters.Add(Numeric(obj.ValueNumeric));
+            parameters.Add(Moment(obj.ValueDatetime));
+            parameters.Add(Bytes(obj.ValueBytes));
+            parameters.Add(Text(obj.Note));
+            parameters.Add(Uuid(obj.Hash));
+            parameters.Add(Text(obj.ValueUnique));
+        }
+
+        await _db.ExecuteAsync(sb.ToString(), parameters.ToArray(), cancellationToken);
+    }
+
+    private async Task InsertValuesByStatementAsync(RedbValue[] rows, CancellationToken cancellationToken)
+    {
+        var sb = new StringBuilder();
+        var parameters = new List<object>(rows.Length * ValueColumns);
+
+        sb.AppendLine("INSERT INTO _values (_id, _id_structure, _id_object, [_String], [_Long], [_Guid], [_Double],");
+        sb.AppendLine("    [_DateTimeOffset], [_Boolean], [_ByteArray], [_Numeric], [_ListItem], [_Object], [_unique],");
+        sb.AppendLine("    [_array_parent_id], [_array_index])");
+        sb.Append("VALUES");
+
+        for (var i = 0; i < rows.Length; i++)
+        {
+            var val = rows[i];
+            var p = i * ValueColumns;
+            if (i > 0) sb.Append(',');
+            sb.Append($"\n    (@p{p}, @p{p + 1}, @p{p + 2}, @p{p + 3}, @p{p + 4}, @p{p + 5}, @p{p + 6}, @p{p + 7}, @p{p + 8}, ");
+            sb.Append($"@p{p + 9}, @p{p + 10}, @p{p + 11}, @p{p + 12}, @p{p + 13}, @p{p + 14}, @p{p + 15})");
+
+            parameters.Add(Long(val.Id));
+            parameters.Add(Long(val.IdStructure));
+            parameters.Add(Long(val.IdObject));
+            parameters.Add(Text(val.String));
+            parameters.Add(Long(val.Long));
+            parameters.Add(Uuid(val.Guid));
+            parameters.Add(Float(val.Double));
+            parameters.Add(Moment(val.DateTimeOffset));
+            parameters.Add(Bit(val.Boolean));
+            parameters.Add(Bytes(val.ByteArray));
+            parameters.Add(Numeric(val.Numeric));
+            parameters.Add(Long(val.ListItem));
+            parameters.Add(Long(val.Object));
+            parameters.Add(Uuid(val.Unique));
+            parameters.Add(Long(val.ArrayParentId));
+            parameters.Add(Text(val.ArrayIndex));
+        }
+
+        await _db.ExecuteAsync(sb.ToString(), parameters.ToArray(), cancellationToken);
+    }
+
+    // Declared parameters: one type and size per column whatever the value (strings and bytes as MAX, decimals as the
+    // columns' DECIMAL(38, 18)), so a statement's parameter list depends on its row count only and its plan is reused.
+    // Inferred from the values, every new string length or decimal scale declared a new list and compiled a new plan.
+    // MAX keeps an over-long value an error of the column, never a silent cut at a declared size.
+    private static SqlParameter Long(long? value) => new() { SqlDbType = SqlDbType.BigInt, Value = (object?)value ?? DBNull.Value };
+    private static SqlParameter Text(string? value) => new() { SqlDbType = SqlDbType.NVarChar, Size = -1, Value = (object?)value ?? DBNull.Value };
+    private static SqlParameter Uuid(Guid? value) => new() { SqlDbType = SqlDbType.UniqueIdentifier, Value = (object?)value ?? DBNull.Value };
+    private static SqlParameter Bit(bool? value) => new() { SqlDbType = SqlDbType.Bit, Value = (object?)value ?? DBNull.Value };
+    private static SqlParameter Float(double? value) => new() { SqlDbType = SqlDbType.Float, Value = (object?)value ?? DBNull.Value };
+    private static SqlParameter Numeric(decimal? value) => new() { SqlDbType = SqlDbType.Decimal, Precision = 38, Scale = 18, Value = (object?)value ?? DBNull.Value };
+    private static SqlParameter Moment(DateTimeOffset? value) => new() { SqlDbType = SqlDbType.DateTimeOffset, Scale = 7, Value = (object?)value ?? DBNull.Value };
+    private static SqlParameter Bytes(byte[]? value) => new() { SqlDbType = SqlDbType.VarBinary, Size = -1, Value = (object?)value ?? DBNull.Value };
 
     // === COLUMN MAPPINGS ===
     

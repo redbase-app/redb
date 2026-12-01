@@ -1,3 +1,4 @@
+#pragma warning disable CS0618 // implements or uses the deprecated object permissions and roles (RedbDeprecation)
 using redb.Core.Models.Contracts;
 using redb.Core.Models.Entities;
 using redb.Core.Models.Enums;
@@ -24,24 +25,28 @@ namespace redb.Core.Providers
         /// <summary>
         /// Check if current user can edit object.
         /// </summary>
+        [System.Obsolete(RedbDeprecation.PermissionsAndRoles)]
         Task<bool> CanUserEditObject(IRedbObject obj,
         CancellationToken cancellationToken = default);
         
         /// <summary>
         /// Check if current user can read object.
         /// </summary>
+        [System.Obsolete(RedbDeprecation.PermissionsAndRoles)]
         Task<bool> CanUserSelectObject(IRedbObject obj,
         CancellationToken cancellationToken = default);
         
         /// <summary>
         /// Check if current user can create objects in scheme.
         /// </summary>
+        [System.Obsolete(RedbDeprecation.PermissionsAndRoles)]
         Task<bool> CanUserInsertScheme(IRedbScheme scheme,
         CancellationToken cancellationToken = default);
         
         /// <summary>
         /// Check if current user can delete object.
         /// </summary>
+        [System.Obsolete(RedbDeprecation.PermissionsAndRoles)]
         Task<bool> CanUserDeleteObject(IRedbObject obj,
         CancellationToken cancellationToken = default);
 
@@ -55,24 +60,28 @@ namespace redb.Core.Providers
         /// <summary>
         /// Check if user can edit object.
         /// </summary>
+        [System.Obsolete(RedbDeprecation.PermissionsAndRoles)]
         Task<bool> CanUserEditObject(IRedbObject obj, IRedbUser user,
         CancellationToken cancellationToken = default);
         
         /// <summary>
         /// Check if user can read object.
         /// </summary>
+        [System.Obsolete(RedbDeprecation.PermissionsAndRoles)]
         Task<bool> CanUserSelectObject(IRedbObject obj, IRedbUser user,
         CancellationToken cancellationToken = default);
         
         /// <summary>
         /// Check if user can create objects in scheme.
         /// </summary>
+        [System.Obsolete(RedbDeprecation.PermissionsAndRoles)]
         Task<bool> CanUserInsertScheme(IRedbScheme scheme, IRedbUser user,
         CancellationToken cancellationToken = default);
         
         /// <summary>
         /// Check if user can delete object.
         /// </summary>
+        [System.Obsolete(RedbDeprecation.PermissionsAndRoles)]
         Task<bool> CanUserDeleteObject(IRedbObject obj, IRedbUser user,
         CancellationToken cancellationToken = default);
 
@@ -81,42 +90,49 @@ namespace redb.Core.Providers
         /// <summary>
         /// Check if current user can edit object.
         /// </summary>
+        [System.Obsolete(RedbDeprecation.PermissionsAndRoles)]
         Task<bool> CanUserEditObject(RedbObject obj,
         CancellationToken cancellationToken = default);
         
         /// <summary>
         /// Check if current user can read object.
         /// </summary>
+        [System.Obsolete(RedbDeprecation.PermissionsAndRoles)]
         Task<bool> CanUserSelectObject(RedbObject obj,
         CancellationToken cancellationToken = default);
         
         /// <summary>
         /// Check if current user can delete object.
         /// </summary>
+        [System.Obsolete(RedbDeprecation.PermissionsAndRoles)]
         Task<bool> CanUserDeleteObject(RedbObject obj,
         CancellationToken cancellationToken = default);
         
         /// <summary>
         /// Check if user can edit object.
         /// </summary>
+        [System.Obsolete(RedbDeprecation.PermissionsAndRoles)]
         Task<bool> CanUserEditObject(RedbObject obj, IRedbUser user,
         CancellationToken cancellationToken = default);
         
         /// <summary>
         /// Check if user can read object.
         /// </summary>
+        [System.Obsolete(RedbDeprecation.PermissionsAndRoles)]
         Task<bool> CanUserSelectObject(RedbObject obj, IRedbUser user,
         CancellationToken cancellationToken = default);
         
         /// <summary>
         /// Check if user can create objects in object's scheme.
         /// </summary>
+        [System.Obsolete(RedbDeprecation.PermissionsAndRoles)]
         Task<bool> CanUserInsertScheme(RedbObject obj, IRedbUser user,
         CancellationToken cancellationToken = default);
         
         /// <summary>
         /// Check if user can delete object.
         /// </summary>
+        [System.Obsolete(RedbDeprecation.PermissionsAndRoles)]
         Task<bool> CanUserDeleteObject(RedbObject obj, IRedbUser user,
         CancellationToken cancellationToken = default);
 
@@ -129,6 +145,7 @@ namespace redb.Core.Providers
         /// <param name="currentUser">Current user (for audit)</param>
         /// <returns>Created permission</returns>
         /// <param name="cancellationToken">Cancels the operation (OCE only; a rollback in flight always completes).</param>
+        [System.Obsolete(RedbDeprecation.PermissionsAndRoles)]
         Task<IRedbPermission> CreatePermissionAsync(PermissionRequest request, IRedbUser? currentUser = null,
         CancellationToken cancellationToken = default);
         
@@ -140,6 +157,7 @@ namespace redb.Core.Providers
         /// <param name="currentUser">Current user (for audit)</param>
         /// <returns>Updated permission</returns>
         /// <param name="cancellationToken">Cancels the operation (OCE only; a rollback in flight always completes).</param>
+        [System.Obsolete(RedbDeprecation.PermissionsAndRoles)]
         Task<IRedbPermission> UpdatePermissionAsync(IRedbPermission permission, PermissionRequest request, IRedbUser? currentUser = null,
         CancellationToken cancellationToken = default);
         
@@ -150,6 +168,7 @@ namespace redb.Core.Providers
         /// <param name="currentUser">Current user (for audit)</param>
         /// <returns>true if permission deleted</returns>
         /// <param name="cancellationToken">Cancels the operation (OCE only; a rollback in flight always completes).</param>
+        [System.Obsolete(RedbDeprecation.PermissionsAndRoles)]
         Task<bool> DeletePermissionAsync(IRedbPermission permission, IRedbUser? currentUser = null,
         CancellationToken cancellationToken = default);
         
@@ -161,6 +180,7 @@ namespace redb.Core.Providers
         /// <param name="user">User</param>
         /// <returns>List of user permissions</returns>
         /// <param name="cancellationToken">Cancels the operation (OCE only; a rollback in flight always completes).</param>
+        [System.Obsolete(RedbDeprecation.PermissionsAndRoles)]
         Task<List<IRedbPermission>> GetPermissionsByUserAsync(IRedbUser user,
         CancellationToken cancellationToken = default);
         
@@ -170,6 +190,7 @@ namespace redb.Core.Providers
         /// <param name="role">Role</param>
         /// <returns>List of role permissions</returns>
         /// <param name="cancellationToken">Cancels the operation (OCE only; a rollback in flight always completes).</param>
+        [System.Obsolete(RedbDeprecation.PermissionsAndRoles)]
         Task<List<IRedbPermission>> GetPermissionsByRoleAsync(IRedbRole role,
         CancellationToken cancellationToken = default);
         
@@ -179,6 +200,7 @@ namespace redb.Core.Providers
         /// <param name="obj">Object</param>
         /// <returns>List of permissions for object</returns>
         /// <param name="cancellationToken">Cancels the operation (OCE only; a rollback in flight always completes).</param>
+        [System.Obsolete(RedbDeprecation.PermissionsAndRoles)]
         Task<List<IRedbPermission>> GetPermissionsByObjectAsync(IRedbObject obj,
         CancellationToken cancellationToken = default);
         
@@ -188,6 +210,7 @@ namespace redb.Core.Providers
         /// <param name="permissionId">Permission ID</param>
         /// <returns>Permission or null if not found</returns>
         /// <param name="cancellationToken">Cancels the operation (OCE only; a rollback in flight always completes).</param>
+        [System.Obsolete(RedbDeprecation.PermissionsAndRoles)]
         Task<IRedbPermission?> GetPermissionByIdAsync(long permissionId,
         CancellationToken cancellationToken = default);
         
@@ -202,6 +225,7 @@ namespace redb.Core.Providers
         /// <param name="currentUser">Current user (for audit)</param>
         /// <returns>true if permission granted</returns>
         /// <param name="cancellationToken">Cancels the operation (OCE only; a rollback in flight always completes).</param>
+        [System.Obsolete(RedbDeprecation.PermissionsAndRoles)]
         Task<bool> GrantPermissionAsync(IRedbUser user, IRedbObject obj, PermissionAction actions, IRedbUser? currentUser = null,
         CancellationToken cancellationToken = default);
         
@@ -214,6 +238,7 @@ namespace redb.Core.Providers
         /// <param name="currentUser">Current user (for audit)</param>
         /// <returns>true if permission granted</returns>
         /// <param name="cancellationToken">Cancels the operation (OCE only; a rollback in flight always completes).</param>
+        [System.Obsolete(RedbDeprecation.PermissionsAndRoles)]
         Task<bool> GrantPermissionAsync(IRedbRole role, IRedbObject obj, PermissionAction actions, IRedbUser? currentUser = null,
         CancellationToken cancellationToken = default);
         
@@ -225,6 +250,7 @@ namespace redb.Core.Providers
         /// <param name="currentUser">Current user (for audit)</param>
         /// <returns>true if permission revoked</returns>
         /// <param name="cancellationToken">Cancels the operation (OCE only; a rollback in flight always completes).</param>
+        [System.Obsolete(RedbDeprecation.PermissionsAndRoles)]
         Task<bool> RevokePermissionAsync(IRedbUser user, IRedbObject obj, IRedbUser? currentUser = null,
         CancellationToken cancellationToken = default);
         
@@ -236,6 +262,7 @@ namespace redb.Core.Providers
         /// <param name="currentUser">Current user (for audit)</param>
         /// <returns>true if permission revoked</returns>
         /// <param name="cancellationToken">Cancels the operation (OCE only; a rollback in flight always completes).</param>
+        [System.Obsolete(RedbDeprecation.PermissionsAndRoles)]
         Task<bool> RevokePermissionAsync(IRedbRole role, IRedbObject obj, IRedbUser? currentUser = null,
         CancellationToken cancellationToken = default);
         
@@ -246,6 +273,7 @@ namespace redb.Core.Providers
         /// <param name="currentUser">Current user (for audit)</param>
         /// <returns>Number of revoked permissions</returns>
         /// <param name="cancellationToken">Cancels the operation (OCE only; a rollback in flight always completes).</param>
+        [System.Obsolete(RedbDeprecation.PermissionsAndRoles)]
         Task<int> RevokeAllUserPermissionsAsync(IRedbUser user, IRedbUser? currentUser = null,
         CancellationToken cancellationToken = default);
         
@@ -256,6 +284,7 @@ namespace redb.Core.Providers
         /// <param name="currentUser">Current user (for audit)</param>
         /// <returns>Number of revoked permissions</returns>
         /// <param name="cancellationToken">Cancels the operation (OCE only; a rollback in flight always completes).</param>
+        [System.Obsolete(RedbDeprecation.PermissionsAndRoles)]
         Task<int> RevokeAllRolePermissionsAsync(IRedbRole role, IRedbUser? currentUser = null,
         CancellationToken cancellationToken = default);
         
@@ -268,6 +297,7 @@ namespace redb.Core.Providers
         /// <param name="obj">Object</param>
         /// <returns>Effective user permissions</returns>
         /// <param name="cancellationToken">Cancels the operation (OCE only; a rollback in flight always completes).</param>
+        [System.Obsolete(RedbDeprecation.PermissionsAndRoles)]
         Task<EffectivePermissionResult> GetEffectivePermissionsAsync(IRedbUser user, IRedbObject obj,
         CancellationToken cancellationToken = default);
         
@@ -278,6 +308,7 @@ namespace redb.Core.Providers
         /// <param name="objects">Array of objects</param>
         /// <returns>Dictionary object -> effective permissions</returns>
         /// <param name="cancellationToken">Cancels the operation (OCE only; a rollback in flight always completes).</param>
+        [System.Obsolete(RedbDeprecation.PermissionsAndRoles)]
         Task<Dictionary<IRedbObject, EffectivePermissionResult>> GetEffectivePermissionsBatchAsync(IRedbUser user, IRedbObject[] objects,
         CancellationToken cancellationToken = default);
         
@@ -287,6 +318,7 @@ namespace redb.Core.Providers
         /// <param name="user">User</param>
         /// <returns>List of all effective user permissions</returns>
         /// <param name="cancellationToken">Cancels the operation (OCE only; a rollback in flight always completes).</param>
+        [System.Obsolete(RedbDeprecation.PermissionsAndRoles)]
         Task<List<EffectivePermissionResult>> GetAllEffectivePermissionsAsync(IRedbUser user,
         CancellationToken cancellationToken = default);
         
@@ -296,6 +328,7 @@ namespace redb.Core.Providers
         /// Get total permission count.
         /// </summary>
         /// <returns>Total number of permissions</returns>
+        [System.Obsolete(RedbDeprecation.PermissionsAndRoles)]
         Task<int> GetPermissionCountAsync(CancellationToken cancellationToken = default);
         
         /// <summary>
@@ -304,6 +337,7 @@ namespace redb.Core.Providers
         /// <param name="user">User</param>
         /// <returns>Number of user permissions</returns>
         /// <param name="cancellationToken">Cancels the operation (OCE only; a rollback in flight always completes).</param>
+        [System.Obsolete(RedbDeprecation.PermissionsAndRoles)]
         Task<int> GetUserPermissionCountAsync(IRedbUser user,
         CancellationToken cancellationToken = default);
         
@@ -313,13 +347,16 @@ namespace redb.Core.Providers
         /// <param name="role">Role</param>
         /// <returns>Number of role permissions</returns>
         /// <param name="cancellationToken">Cancels the operation (OCE only; a rollback in flight always completes).</param>
+        [System.Obsolete(RedbDeprecation.PermissionsAndRoles)]
         Task<int> GetRolePermissionCountAsync(IRedbRole role,
         CancellationToken cancellationToken = default);
 
         //=== Low-level access
+        [System.Obsolete(RedbDeprecation.PermissionsAndRoles)]
         Task<bool> CanUserEditObject(long objectId, long userId,
         CancellationToken cancellationToken = default);
 
+        [System.Obsolete(RedbDeprecation.PermissionsAndRoles)]
         Task<bool> CanUserSelectObject(long objectId, long userId,
         CancellationToken cancellationToken = default);
 
@@ -329,12 +366,15 @@ namespace redb.Core.Providers
         /// back to blocking on the async form; the in-tree base provider overrides with a true
         /// sync SQL call on the calling thread.
         /// </summary>
+        [System.Obsolete(RedbDeprecation.PermissionsAndRoles)]
         bool CanUserSelectObjectSync(long objectId, long userId)
             => CanUserSelectObject(objectId, userId).ConfigureAwait(false).GetAwaiter().GetResult();
 
+        [System.Obsolete(RedbDeprecation.PermissionsAndRoles)]
         Task<bool> CanUserInsertScheme(long schemeId, long userId,
         CancellationToken cancellationToken = default);
 
+        [System.Obsolete(RedbDeprecation.PermissionsAndRoles)]
         Task<bool> CanUserDeleteObject(long objectId, long userId,
         CancellationToken cancellationToken = default);
 

@@ -51,6 +51,28 @@ the same scenario also has a route written in C#, a `RouteBuilder` in `routes/*.
 - Leave `.config/dotnet-tools.json`, `Directory.Build.props` and `Directory.Build.targets` as they are:
   the version of the `redb-route-xml` tool must equal `RedbVersion`.
 
+## Expressions
+
+An attribute typed as an expression (`expr=` of `when`, `filter`, `validate`, `setHeader`, `setBody`;
+`correlation=`, `while=`) holds the engine's own expression language. `value=`, `uri`, `id` and the like are
+literals and are never parsed. The same text reads in three ways:
+
+    <when expr="header.orderType == 'book'">                         a condition, read as yes or no
+    <setHeader name="orderKey" expr="order-${header.CamelTimerCounter % 5}"/>   a template: each ${...} is evaluated
+    <filter expr="jpath('$.celsius') &gt; 30">                       a function over the JSON body; xpath(...) for XML
+
+An expression reads the exchange through `header.x`, `property.x`, `body` and `exception.message`, and calls a
+bean method as `bean:pricing.IsBulk(header.qty)`. Text inside an expression is quoted: `'application/json'`;
+unquoted, `application/json` is a division of two words and an error.
+
+- Functions, operators and methods come from the expression reference, never from memory:
+  https://github.com/redbase-app/redb-route/blob/main/EXPRESSIONS.md. What the language lacks is a C# bean method,
+  called through `bean:`.
+- A broken expression fails when the route file loads, not on the first message: an unclosed `${` or quote, text
+  after a complete expression (`${exception.type|message}`), a bare word inside arithmetic. `check` and the build
+  report it as an error at its attribute, in the engine's words. A bare expression that turns into plain text
+  (`header.b 3`) is a warning: its value is the text, and as a condition it is always true.
+
 ## Check every change
 
     dotnet tool restore
@@ -79,6 +101,7 @@ Module deployment: https://github.com/redbase-app/redb-tsak/blob/main/MODULE_DEP
 ## Reference
 
 - XML markup: https://github.com/redbase-app/redb-route/blob/main/redb.Route.Xml/README.md
+- Expressions: https://github.com/redbase-app/redb-route/blob/main/EXPRESSIONS.md
 - A connector: `https://github.com/redbase-app/redb-route/blob/main/redb.Route.<Connector>/README.md`
 - `README.md` of this project
 - Documentation: https://redbase.app

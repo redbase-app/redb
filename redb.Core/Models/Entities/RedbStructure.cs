@@ -133,6 +133,14 @@ namespace redb.Core.Models.Entities
         /// </summary>
         [JsonPropertyName("tags")]
         public string? Tags { get; set; }
+
+        /// <summary>
+        /// The previous names of the structure, oldest first, as a JSON array of strings; NULL when it was never
+        /// renamed. Written by the sync when it applies [RedbRename]; read by the sync to stop a class that predates
+        /// the rename.
+        /// </summary>
+        [JsonPropertyName("renamed_from")]
+        public string? RenamedFrom { get; set; }
         
         /// <summary>
         /// Default value (binary).

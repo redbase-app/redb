@@ -171,6 +171,19 @@ namespace redb.Core.Providers.Base
                 {
                     await CollectNestedRedbObjectsFromProperties(value, collector, processed, seen, parentId, referenceStubs);
                 }
+                // Recursion into the business classes of a dictionary: enumerated whole it yields key-value pairs,
+                // which are no business class, so a reference inside a class value was never collected - a new
+                // object there got no id and its referrer's row failed on the foreign key.
+                else if (value is IDictionary classDictionary)
+                {
+                    foreach (var item in classDictionary.Values)
+                    {
+                        if (item != null && IsBusinessClassType(item.GetType()))
+                        {
+                            await CollectNestedRedbObjectsFromProperties(item, collector, processed, seen, parentId, referenceStubs);
+                        }
+                    }
+                }
                 // Recursion into business class arrays
                 else if (value is IEnumerable businessEnumerable && !IsStringType(value.GetType()))
                 {
@@ -737,11 +750,11 @@ namespace redb.Core.Providers.Base
                     $"Schema mismatch: field '{structureNode.Structure.Name}' has DbType='Long' but value is IRedbListItem. Update schema to use DbType='ListItem'.");
             }
 
-            var processedValue = await ProcessNestedObjectsAsync(rawValue, dbType, false, obj.Id);
+            var processedValue = await ProcessNestedObjectsAsync(rawValue, dbType, false);
 
             var valueRecord = new RedbValue
             {
-                Id = await _context.Keys.NextObjectIdAsync(),
+                Id = NextTemporaryValueId(),
                 IdObject = obj.Id,
                 IdStructure = structureNode.Structure.Id
             };
@@ -786,7 +799,7 @@ namespace redb.Core.Providers.Base
             // Create a base array record for both strategies
             var baseArrayRecord = new RedbValue
             {
-                Id = await _context.Keys.NextObjectIdAsync(),
+                Id = NextTemporaryValueId(),
                 IdObject = obj.Id,
                 IdStructure = arrayStructureNode.Structure.Id,
                 ArrayParentId = parentValueId
@@ -831,7 +844,7 @@ namespace redb.Core.Providers.Base
             var dictHash = RedbHash.ComputeForProps(rawValue);
             var baseDictRecord = new RedbValue
             {
-                Id = await _context.Keys.NextObjectIdAsync(),
+                Id = NextTemporaryValueId(),
                 IdObject = obj.Id,
                 IdStructure = dictStructureNode.Structure.Id,
                 ArrayParentId = parentValueId,  // FIX: For nested Dictionary, link to parent Class record
@@ -865,7 +878,7 @@ namespace redb.Core.Providers.Base
                 // Create element record
                 var elementRecord = new RedbValue
                 {
-                    Id = await _context.Keys.NextObjectIdAsync(),
+                    Id = NextTemporaryValueId(),
                     IdObject = obj.Id,
                     IdStructure = dictStructureNode.Structure.Id,
                     ArrayParentId = baseDictRecord.Id,  // Link to base Dictionary record
@@ -903,7 +916,7 @@ namespace redb.Core.Providers.Base
                 else
                 {
                     // For simple types
-                    var processedValue = await ProcessNestedObjectsAsync(value, dbType, false, obj.Id);
+                    var processedValue = await ProcessNestedObjectsAsync(value, dbType, false);
                     SetSimpleValueByType(elementRecord, dbType, processedValue);
                     valuesList.Add(elementRecord);
                 }
@@ -932,7 +945,7 @@ namespace redb.Core.Providers.Base
 
                 var elementRecord = new RedbValue
                 {
-                    Id = await _context.Keys.NextObjectIdAsync(),
+                    Id = NextTemporaryValueId(),
                     IdObject = obj.Id,
                     IdStructure = arrayStructureNode.Structure.Id,
                     ArrayParentId = actualParentId, // Use found or created ID
@@ -988,7 +1001,7 @@ namespace redb.Core.Providers.Base
 
 
                         // CRITICAL: Calling ProcessNestedObjectsAsync to extract ID from IRedbListItem!
-                        var processedValue = await ProcessNestedObjectsAsync(item, elementDbType, false, obj.Id);
+                        var processedValue = await ProcessNestedObjectsAsync(item, elementDbType, false);
 
 
                         SetSimpleValueByType(elementRecord, elementDbType, processedValue);
@@ -1092,7 +1105,7 @@ namespace redb.Core.Providers.Base
             // FIX: Set ArrayParentId for nested classes!
             var classRecord = new RedbValue
             {
-                Id = await _context.Keys.NextObjectIdAsync(),
+                Id = NextTemporaryValueId(),
                 IdObject = obj.Id,
                 IdStructure = classStructureNode.Structure.Id,
                 ArrayParentId = parentValueId,  // FIX: Link to the parent class!
@@ -1160,7 +1173,7 @@ namespace redb.Core.Providers.Base
                     // Create a child field record linked to the parent Class field
                     var childRecord = new RedbValue
                     {
-                        Id = await _context.Keys.NextObjectIdAsync(),
+                        Id = NextTemporaryValueId(),
                         IdObject = obj.Id,
                         IdStructure = childStructureNode.Structure.Id,
                         ArrayParentId = parentValueId,
@@ -1210,7 +1223,7 @@ namespace redb.Core.Providers.Base
 
             var record = new RedbValue
             {
-                Id = await _context.Keys.NextObjectIdAsync(),
+                Id = NextTemporaryValueId(),
                 IdObject = obj.Id,
                 IdStructure = structure.Id,
                 Object = objectId,  // FIX: _Object - FK to _objects
@@ -1231,7 +1244,7 @@ namespace redb.Core.Providers.Base
             var arrayHash = RedbHash.ComputeForProps((object)redbObjectArray);
             var baseArrayRecord = new RedbValue
             {
-                Id = await _context.Keys.NextObjectIdAsync(),
+                Id = NextTemporaryValueId(),
                 IdObject = obj.Id,
                 IdStructure = structure.Id,
                 ArrayParentId = parentValueId,  // FIX: link to parent element
@@ -1253,7 +1266,7 @@ namespace redb.Core.Providers.Base
 
                     var elementRecord = new RedbValue
                     {
-                        Id = await _context.Keys.NextObjectIdAsync(),
+                        Id = NextTemporaryValueId(),
                         IdObject = obj.Id,
                         IdStructure = structure.Id,
                         ArrayParentId = baseArrayRecord.Id,
@@ -1435,9 +1448,6 @@ namespace redb.Core.Providers.Base
 
         #region CACHE UPDATE
 
-        /// <summary>
-        /// Recursive cache update for all nested RedbObjects (saving instead of deleting)
-        /// </summary>
         // The load path writes nested entries in one walk (GlobalPropsCache.SetGraph); the save path keeps no
         // separate nested walk here.
 

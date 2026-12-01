@@ -140,7 +140,7 @@ public abstract class TreeQueryProviderBase : ITreeQueryProvider, Grouping.IList
         where TProps : class, new()
     {
         // For regular queries create standard RedbQueryable
-        // It will use search_objects_with_facets() through base QueryProviderBase
+        // It reads through the v2-pvt module of the flat query provider
         var baseProvider = CreateQueryProvider();
         return baseProvider.CreateQuery<TProps>(schemeId, userId, checkPermissions);
     }
@@ -515,277 +515,31 @@ public abstract class TreeQueryProviderBase : ITreeQueryProvider, Grouping.IList
     // ===== TREE EXECUTION METHODS =====
 
     /// <summary>
-    /// Execute COUNT for tree query through search_tree_objects_with_facets
+    /// COUNT of a tree query. Every provider builds it through its v2-pvt module; the base read the legacy
+    /// search_tree_objects_with_facets functions, which no shipped dialect has.
     /// </summary>
-    [Obsolete("Legacy tree COUNT path. Postgres provider now overrides this and routes through pvt_build_query_sql ('tree_descendants'). This base implementation will be removed once all providers are migrated.")]
-    protected virtual async Task<int> ExecuteTreeCountAsync<TProps>(TreeQueryContext<TProps> context, CancellationToken cancellationToken = default) where TProps : class, new()
-    {
-        // Check for Pro-only Distinct features (DistinctBy, DistinctByRedb, DistinctRedb)
-        CheckProOnlyDistinctFeatures(context);
-
-        try
-        {
-            // Build JSON filter with tree operators
-            var facetFilter = BuildTreeFacetFilter(context);
-            var filterJson = facetFilter?.RootElement.ToString() ?? "{}";
-
-            // OPTIMIZATION: ALWAYS use _base functions for fast search (without Props)
-            // Props will be loaded separately via LoadPropsForManyAsync (with cache check)
-            var treeFunctionName = _sql.Query_SearchTreeObjectsBaseFunction();
-            var normalFunctionName = _sql.Query_SearchObjectsBaseFunction();
-
-            // Use dialect-specific SQL for COUNT
-            int totalCount;
-
-            // FIX: If rootObjectId=null, use normal search across entire scheme
-            if (!context.RootObjectId.HasValue)
-            {
-                // Search entire scheme - use normal function
-                var sqlCount = _sql.Query_TreeCountNormalSql(normalFunctionName);
-                var countResult = await _context.ExecuteScalarAsync<int?>(
-                    sqlCount, new object[] { context.SchemeId,
-                    filterJson,
-                    context.MaxRecursionDepth ?? 10 }, cancellationToken);  // Use default value instead of DBNull
-                totalCount = countResult ?? 0;
-            }
-            else
-            {
-                // Subtree search - use dialect-specific tree count SQL
-                var sql = _sql.Query_TreeCountWithParentIdsSql(treeFunctionName);
-
-                var countResult = await _context.ExecuteScalarAsync<int?>(
-                    sql, new object[] { context.SchemeId,
-                    new[] { context.RootObjectId.Value },  // BATCH: Array with single ID
-                    filterJson,
-                    context.MaxDepth ?? 1000,              // Use default value instead of DBNull
-                    context.MaxRecursionDepth ?? 10 }, cancellationToken);    // Use default value instead of DBNull
-                totalCount = countResult ?? 0;
-            }
-
-            return totalCount;
-        }
-        catch (NotSupportedException)
-        {
-            // Expected exception for Pro features in Free version - don't log as error
-            throw;
-        }
-        catch (Exception ex)
-        {
-            _logger?.LogError(ex, "Error executing tree COUNT query");
-            throw;
-        }
-    }
+    protected abstract Task<int> ExecuteTreeCountAsync<TProps>(TreeQueryContext<TProps> context, CancellationToken cancellationToken = default) where TProps : class, new();
 
     /// <summary>
-    /// Execute ToList for tree query through search_tree_objects_with_facets
+    /// ToList of a tree query. Every provider builds it through its v2-pvt module; the base read the legacy
+    /// search_tree_objects_with_facets functions, which no shipped dialect has.
     /// </summary>
-    [Obsolete("Legacy tree ToList path. Postgres provider now overrides this and routes through pvt_build_query_sql ('tree_descendants'). This base implementation will be removed once all providers are migrated.")]
-    protected virtual async Task<object> ExecuteTreeToListAsync<TProps>(TreeQueryContext<TProps> context, CancellationToken cancellationToken = default) where TProps : class, new()
-    {
-        // Check for Pro-only Distinct features (DistinctBy, DistinctByRedb, DistinctRedb)
-        CheckProOnlyDistinctFeatures(context);
+    protected abstract Task<object> ExecuteTreeToListAsync<TProps>(TreeQueryContext<TProps> context, CancellationToken cancellationToken = default) where TProps : class, new();
 
-        try
-        {
-            // AUTOMATIC OPTIMIZATION WhereHasAncestor/WhereHasDescendant
-            // _logger?.LogInformation($"ExecuteTreeToListAsync: TreeFilters.Count = {context.TreeFilters?.Count ?? 0}");
-            // if (context.TreeFilters != null)
-            // {
-            //     foreach (var filter in context.TreeFilters)
-            //     {
-            //         _logger?.LogInformation($"   - Filter: {filter.Operator}, TargetSchemeId={filter.TargetSchemeId}");
-            //     }
-            // }
+    /// <summary>The value of an EXISTS wrapper: a boolean on PostgreSQL, 1 or 0 on SQL Server and SQLite.</summary>
+    protected static bool ExistsResult(object? value)
+        => value is not null and not DBNull && Convert.ToBoolean(value, System.Globalization.CultureInfo.InvariantCulture);
 
-            var hasAncestorFilter = GetOptimizableHasAncestorFilter(context);
-            // _logger?.LogInformation($"GetOptimizableHasAncestorFilter returned: {(hasAncestorFilter != null ? "NOT NULL" : "NULL")}");
-
-            if (hasAncestorFilter != null)
-            {
-                return (object)await ExecuteOptimizedWhereHasAncestor(context, hasAncestorFilter);
-            }
-
-            var hasDescendantFilter = GetOptimizableHasDescendantFilter(context);
-            if (hasDescendantFilter != null)
-            {
-                return (object)await ExecuteOptimizedWhereHasDescendant(context, hasDescendantFilter);
-            }
-
-            // Build JSON filters
-            var facetFilter = BuildTreeFacetFilter(context);
-            var orderBy = BuildOrderByFilter(context);
-
-            var filterJson = facetFilter?.RootElement.ToString() ?? "{}";
-            var orderByJson = orderBy?.RootElement.ToString() ?? "null";
-
-            // OPTIMIZATION: ALWAYS use _base functions for fast search (without Props)
-            // Props will be loaded separately via LoadPropsForManyAsync (with cache check)
-            var treeFunctionName = _sql.Query_SearchTreeObjectsBaseFunction();
-            var normalFunctionName = _sql.Query_SearchObjectsBaseFunction();
-
-            // Call function with correct parameters
-            // Parameters: scheme_id, parent_ids, facet_filters, limit, offset, order_by, max_depth, max_recursion_depth
-            var sql = _sql.Query_TreeSearchWithParentIdsSql(treeFunctionName);
-
-            string objectsJson;
-
-            // BATCH OPTIMIZATION: Process multiple parents with ONE request!
-            if (context.ParentIds != null && context.ParentIds.Length > 0)
-            {
-                // DEBUG: Log SQL and parameters
-                _logger?.LogDebug($"SQL: {sql}");
-                _logger?.LogDebug($"Params: scheme_id={context.SchemeId}, parent_ids=[{string.Join(",", context.ParentIds)}], max_depth={context.MaxDepth ?? 1000}");
-
-                // ONE SQL query instead of loop! Pass entire parent_ids array
-                objectsJson = await _context.ExecuteJsonAsync(
-                    sql, new object[] { context.SchemeId,
-                    context.ParentIds,           // BATCH: All parent IDs!
-                    filterJson,
-                    context.Limit ?? int.MaxValue,
-                    context.Offset ?? 0,
-                    orderByJson,
-                    context.MaxDepth ?? 1000,
-                    context.MaxRecursionDepth ?? 10 }, cancellationToken);
-
-                if (string.IsNullOrEmpty(objectsJson))
-                    return (object)new List<TreeRedbObject<TProps>>();
-
-                var combinedResults = DeserializeTreeObjects<TProps>(objectsJson);
-
-                // Apply common limits and sorting
-                if (context.Offset.HasValue && context.Offset.Value > 0)
-                {
-                    combinedResults = combinedResults.Skip(context.Offset.Value).ToList();
-                }
-
-                if (context.Limit.HasValue)
-                {
-                    combinedResults = combinedResults.Take(context.Limit.Value).ToList();
-                }
-
-                if (combinedResults.Count > 0 && _lazyPropsLoader != null)
-                {
-                    // BULK LOAD Props via LoadPropsForManyAsync (two-phase loading)
-                    var sw = System.Diagnostics.Stopwatch.StartNew();
-                    var baseObjects = combinedResults.Cast<RedbObject<TProps>>().ToList();
-                    await _lazyPropsLoader.LoadPropsForManyAsync(baseObjects, context.PropsDepth);
-                    sw.Stop();
-                    _logger?.LogDebug("Props loaded via batch (tree, multiple roots) in {ElapsedMs} ms", sw.ElapsedMilliseconds);
-                }
-
-                // DISTINCT is now performed at SQL level (search_tree_objects_with_facets_base)
-
-                return (object)combinedResults;
-            }
-            // FIX: If rootObjectId=null, use normal search across entire scheme
-            else if (!context.RootObjectId.HasValue)
-            {
-                // Search across ENTIRE scheme - use search_objects_with_facets (without tree restrictions)
-                var sqlSearch = _sql.Query_TreeSearchNormalSql(normalFunctionName);
-                objectsJson = await _context.ExecuteJsonAsync(
-                    sqlSearch, new object[] { context.SchemeId,
-                    filterJson,
-                    context.Limit ?? int.MaxValue,  // limit_count - if not specified, get all
-                    context.Offset ?? 0,        // offset_count
-                    orderByJson,                // order_by
-                    context.MaxRecursionDepth ?? 10 }, cancellationToken);
-            }
-            else
-            {
-                // Subtree search - use search_tree_objects_with_facets
-                objectsJson = await _context.ExecuteJsonAsync(
-                    sql, new object[] { context.SchemeId,
-                    new[] { context.RootObjectId.Value },  // BATCH: Array with single ID for compatibility
-                    filterJson,
-                    context.Limit ?? int.MaxValue,  // limit_count - if not specified, get all
-                    context.Offset ?? 0,        // offset_count
-                    orderByJson,                // order_by
-                    context.MaxDepth ?? 1000,     // max_depth
-                    context.MaxRecursionDepth ?? 10 }, cancellationToken);
-            }
-
-            // Deserialize result to tree objects
-            var result = DeserializeTreeObjects<TProps>(objectsJson);
-
-            if (result.Count > 0 && _lazyPropsLoader != null)
-            {
-                // BULK LOAD Props via LoadPropsForManyAsync (two-phase loading)
-                var sw = System.Diagnostics.Stopwatch.StartNew();
-                var baseObjects = result.Cast<RedbObject<TProps>>().ToList();
-                await _lazyPropsLoader.LoadPropsForManyAsync(baseObjects, context.PropsDepth);
-                sw.Stop();
-                _logger?.LogDebug("Props loaded via batch (tree) in {ElapsedMs} ms", sw.ElapsedMilliseconds);
-            }
-
-            // DISTINCT is now performed at SQL level (search_tree_objects_with_facets)
-
-            return (object)result;
-        }
-        catch (NotSupportedException)
-        {
-            // Expected exception for Pro features in Free version - don't log as error
-            throw;
-        }
-        catch (Exception ex)
-        {
-            _logger?.LogError(ex, "Error executing tree ToList query");
-            throw;
-        }
-    }
+    /// <summary>
+    /// A WhereHasAncestor / WhereHasDescendant the provider could not turn into object ids: one without a target scheme.
+    /// WhereHasAncestor&lt;T&gt;() and WhereHasDescendant&lt;T&gt;() always set it, or fail naming the type, so only a
+    /// TreeFilter built by hand gets here. It used to fall to the legacy search functions, which no dialect has.
+    /// </summary>
+    protected static InvalidOperationException UnresolvedTreeFilter() => new(
+        "A WhereHasAncestor or WhereHasDescendant filter without a target scheme reached the tree query provider. " +
+        "Build it with WhereHasAncestor<T>() or WhereHasDescendant<T>(), which find the scheme of T.");
 
     // ===== FILTER BUILDING =====
-
-    /// <summary>
-    /// Build JSON facet filter with tree operators support
-    /// </summary>
-    private JsonDocument? BuildTreeFacetFilter<TProps>(TreeQueryContext<TProps> context) where TProps : class, new()
-    {
-        var filters = new Dictionary<string, object>();
-
-        // 1. POWERFUL FILTER SYSTEM (use PostgresFacetFilterBuilder)
-        if (context.Filter != null)
-        {
-            // Use the same powerful system as in regular LINQ - ALL 25+ operators!
-            var facetFiltersJson = _facetBuilder.BuildFacetFilters(context.Filter);
-
-            // Parse JSON back to Dictionary for merging with tree filters
-            if (facetFiltersJson != "{}")
-            {
-                var facetFiltersDict = JsonSerializer.Deserialize<Dictionary<string, object>>(facetFiltersJson);
-                if (facetFiltersDict != null)
-                {
-                    foreach (var kvp in facetFiltersDict)
-            {
-                filters[kvp.Key] = kvp.Value;
-                    }
-                }
-            }
-        }
-
-        // 2. Tree operators (new functionality)
-        if (context.TreeFilters != null && context.TreeFilters.Any())
-        {
-            foreach (var treeFilter in context.TreeFilters)
-            {
-                AddTreeFilterToJson(filters, treeFilter);
-            }
-        }
-
-        // 3. REMOVED: DO NOT add $descendantsOf if rootObjectId already exists
-        // Reason: search_tree_objects_with_facets ALREADY restricts by parent_id
-        // Additional $descendantsOf creates CONFLICT and returns 0 results!
-        // if (context.RootObjectId.HasValue) - REMOVED!
-
-        // Return JSON document if filters exist
-        if (!filters.Any()) return null;
-
-        var jsonString = JsonSerializer.Serialize(filters, new JsonSerializerOptions
-        {
-            WriteIndented = false,
-            Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping  // Preserve Cyrillic without escaping
-        });
-        return JsonDocument.Parse(jsonString);
-    }
 
     /// <summary>
     /// Determines if WhereHasAncestor can be optimized through logic inversion
@@ -809,6 +563,50 @@ public abstract class TreeQueryProviderBase : ITreeQueryProvider, Grouping.IList
     }
 
     /// <summary>
+    /// WhereHasAncestor with maxDepth 1 as the children of the matching ancestors: the query's own parents, read by the
+    /// tree query in one statement (o._id_parent among them). The general form reads the descendants down to the depth
+    /// limit and hands their ids back to the query as one array parameter; at maxDepth 1 those are exactly the
+    /// children, read by one statement and sent back to the server by the next. Null when the query has a root,
+    /// parents, a depth limit (counted from the real root of an unrooted query) or another tree filter of its own,
+    /// which the parents would replace. The caller returns before this when no ancestor matched: an empty list of
+    /// parents never reaches the query.
+    /// </summary>
+    protected static TreeQueryContext<TProps>? AsChildrenOfAncestors<TProps>(
+        TreeQueryContext<TProps> context, TreeFilter hasAncestor, IReadOnlyCollection<long> ancestorIds)
+        where TProps : class, new()
+    {
+        if (hasAncestor.MaxDepth != 1 || context.RootObjectId.HasValue || context.ParentIds is { Length: > 0 }
+            || context.MaxDepth.HasValue || context.TreeFilters.Count != 1)
+            return null;
+
+        var rewritten = context.CloneWithMaxDepth(1);
+        rewritten.TreeFilters = new List<TreeFilter>();
+        rewritten.ParentIds = ancestorIds.ToArray();
+        return rewritten;
+    }
+
+    /// <summary>
+    /// WhereHasAncestor without maxDepth as the descendants of the matching ancestors at any depth: the query walks down
+    /// from them as its parents, in the statement that reads the page, instead of a statement that lists the descendants
+    /// and a query that takes their ids back as parameters. The same answer, since no depth limit counts from the returned
+    /// object. Null under the same conditions as <see cref="AsChildrenOfAncestors{TProps}"/>, and when the filter has a
+    /// maxDepth.
+    /// </summary>
+    protected static TreeQueryContext<TProps>? AsDescendantsOfAncestors<TProps>(
+        TreeQueryContext<TProps> context, TreeFilter hasAncestor, IReadOnlyCollection<long> ancestorIds)
+        where TProps : class, new()
+    {
+        if (hasAncestor.MaxDepth.HasValue || context.RootObjectId.HasValue || context.ParentIds is { Length: > 0 }
+            || context.MaxDepth.HasValue || context.TreeFilters.Count != 1)
+            return null;
+
+        var rewritten = context.Clone();
+        rewritten.TreeFilters = new List<TreeFilter>();
+        rewritten.ParentIds = ancestorIds.ToArray();
+        return rewritten;
+    }
+
+    /// <summary>
     /// Determines if WhereHasDescendant can be optimized through logic inversion
     /// </summary>
     protected TreeFilter? GetOptimizableHasDescendantFilter<TProps>(TreeQueryContext<TProps> context)
@@ -818,315 +616,6 @@ public abstract class TreeQueryProviderBase : ITreeQueryProvider, Grouping.IList
             f.Operator == TreeFilterOperator.HasDescendant &&
             f.TargetSchemeId.HasValue);
     }
-
-    /// <summary>
-    /// Optimized execution of WhereHasAncestor through logic inversion:
-    /// 1. Find ancestors with condition
-    /// 2. Find their descendants (using ParentIds)
-    /// 3. Apply remaining filters
-    /// </summary>
-    protected async Task<List<TreeRedbObject<TProps>>> ExecuteOptimizedWhereHasAncestor<TProps>(
-        TreeQueryContext<TProps> context,
-        TreeFilter hasAncestorFilter, CancellationToken cancellationToken = default) where TProps : class, new()
-    {
-        _logger?.LogDebug("   [DETAILED ANALYSIS] OPTION A - Step by step:");
-
-        var swTotal = System.Diagnostics.Stopwatch.StartNew();
-
-        // Step 1: Find matching ancestors
-        var sw1 = System.Diagnostics.Stopwatch.StartNew();
-        var ancestorConditionJson = JsonSerializer.Serialize(
-            hasAncestorFilter.FilterConditions,
-            new JsonSerializerOptions { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping });
-        sw1.Stop();
-        _logger?.LogDebug($"      A.1 - Condition serialization: {sw1.ElapsedMilliseconds} ms");
-
-        // OPTIMIZATION: ALWAYS use _base functions for fast search
-        string ancestorsSql;
-        List<string> ancestorIdStrings;
-
-        // If RootObjectId exists - find ancestors as children of root
-        if (context.RootObjectId.HasValue)
-        {
-            var treeFunctionName = _sql.Query_SearchTreeObjectsBaseFunction();
-
-            // Use dialect-specific SQL for HasAncestor tree search
-            ancestorsSql = _sql.Query_HasAncestorTreeSql(treeFunctionName);
-
-            ancestorIdStrings = await _context.ExecuteJsonListAsync(ancestorsSql, new object[] { hasAncestorFilter.TargetSchemeId.Value,
-                    new[] { context.RootObjectId.Value },  // BATCH: Array with single ID
-                    ancestorConditionJson,
-                    context.MaxDepth ?? 1000 }, cancellationToken);
-        }
-        else
-        {
-            // Find ancestors across entire scheme (without parent restriction)
-            var functionName = _sql.Query_SearchObjectsBaseFunction();
-
-            // Use dialect-specific SQL for HasAncestor normal search
-            ancestorsSql = _sql.Query_HasAncestorNormalSql(functionName);
-
-            ancestorIdStrings = await _context.ExecuteJsonListAsync(ancestorsSql, new object[] { hasAncestorFilter.TargetSchemeId.Value,
-                    ancestorConditionJson }, cancellationToken);
-        }
-
-        // _logger?.LogInformation($"   DEBUG: Received {ancestorIdStrings.Count} rows from SQL");
-        // foreach (var idStr in ancestorIdStrings.Take(5))
-        // {
-        //     _logger?.LogInformation($"      - ID string: '{idStr}'");
-        // }
-
-        var ancestorIds = ancestorIdStrings
-            .Where(s => !string.IsNullOrEmpty(s))
-            .Select(s => long.Parse(s))
-            .ToArray();
-
-        var sw2Elapsed = swTotal.ElapsedMilliseconds;
-        _logger?.LogDebug($"      A.2 - SQL ancestor search: {sw2Elapsed - sw1.ElapsedMilliseconds} ms");
-        _logger?.LogDebug($"A.2 - Found {ancestorIds.Length} ancestors");
-
-        if (!ancestorIds.Any())
-        {
-            return new List<TreeRedbObject<TProps>>();
-        }
-
-        // Step 2: Create optimized context
-        var sw2 = System.Diagnostics.Stopwatch.StartNew();
-        var optimizedContext = context.Clone();
-        optimizedContext.TreeFilters = new List<TreeFilter>(
-            context.TreeFilters.Where(f => f != hasAncestorFilter));
-        optimizedContext.ParentIds = ancestorIds;
-
-        sw2.Stop();
-        _logger?.LogDebug($"      A.3 - Context creation: {sw2.ElapsedMilliseconds} ms");
-
-        // Step 3: Execute with remaining filters (preserves Where, OrderBy, Limit/Offset)
-        var sw3 = System.Diagnostics.Stopwatch.StartNew();
-        var result = (List<TreeRedbObject<TProps>>)await ExecuteTreeToListAsync(optimizedContext);
-        sw3.Stop();
-
-        swTotal.Stop();
-        _logger?.LogDebug($"      A.4 - Loading descendants: {sw3.ElapsedMilliseconds} ms ({result.Count} objects)");
-        _logger?.LogDebug($"      A - TOTAL TIME: {swTotal.ElapsedMilliseconds} ms");
-
-        return result;
-    }
-
-    /// <summary>
-    /// Optimized execution of WhereHasDescendant through logic inversion:
-    /// 1. Find descendants with condition
-    /// 2. Get their parents (via Parent/Ancestor chain)
-    /// 3. Apply remaining filters
-    /// </summary>
-    protected async Task<List<TreeRedbObject<TProps>>> ExecuteOptimizedWhereHasDescendant<TProps>(
-        TreeQueryContext<TProps> context,
-        TreeFilter hasDescendantFilter, CancellationToken cancellationToken = default) where TProps : class, new()
-    {
-        _logger?.LogDebug("OPTIMIZATION: Applying logic inversion for WhereHasDescendant");
-
-        var sw = System.Diagnostics.Stopwatch.StartNew();
-
-        // Step 1: Find matching descendants
-        var descendantConditionJson = JsonSerializer.Serialize(
-            hasDescendantFilter.FilterConditions,
-            new JsonSerializerOptions { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping });
-
-        // OPTIMIZATION: ALWAYS use _base function for fast search
-        var functionName = _sql.Query_SearchObjectsBaseFunction();
-
-        // Use dialect-specific SQL for HasDescendant search
-        var descendantsSql = _sql.Query_HasDescendantSql(functionName);
-
-        var descendantIdStrings = await _context.ExecuteJsonListAsync(descendantsSql, new object[] { hasDescendantFilter.TargetSchemeId.Value,
-                descendantConditionJson }, cancellationToken);
-
-        var descendantIds = descendantIdStrings
-            .Where(s => !string.IsNullOrEmpty(s))
-            .Select(s => long.Parse(s))
-            .ToList();
-
-        sw.Stop();
-        _logger?.LogDebug($"   Step 1: Found {descendantIds.Count} descendants in {sw.ElapsedMilliseconds} ms");
-
-        if (!descendantIds.Any())
-        {
-            _logger?.LogDebug("Descendants not found, returning empty result");
-            return new List<TreeRedbObject<TProps>>();
-        }
-
-        // Step 2: Get unique ancestors of all found descendants
-        sw.Restart();
-        var parentIds = await GetParentIdsFromDescendants(descendantIds, hasDescendantFilter.MaxDepth, cancellationToken);
-        sw.Stop();
-
-        _logger?.LogDebug($"   Step 2: Found {parentIds.Length} unique ancestors in {sw.ElapsedMilliseconds} ms");
-
-        if (!parentIds.Any())
-        {
-            _logger?.LogDebug("Ancestors not found, returning empty result");
-            return new List<TreeRedbObject<TProps>>();
-        }
-
-        // Step 3: Load these objects with remaining filters
-        sw.Restart();
-        var result = await LoadObjectsByIdsWithFilters(parentIds, context);
-        sw.Stop();
-
-        _logger?.LogDebug($"   Step 3: Loaded {result.Count} objects in {sw.ElapsedMilliseconds} ms");
-        _logger?.LogDebug($"WhereHasDescendant optimization completed successfully");
-
-        return result;
-    }
-
-    /// <summary>
-    /// Get parent IDs for found descendants considering depth
-    /// </summary>
-    private async Task<long[]> GetParentIdsFromDescendants(List<long> descendantIds, int? maxDepth, CancellationToken cancellationToken)
-    {
-        if (!descendantIds.Any())
-            return Array.Empty<long>();
-
-        var idsString = string.Join(",", descendantIds);
-        var depthLimit = maxDepth ?? 50;
-
-        // Use dialect-specific SQL for recursive CTE (PostgreSQL: WITH RECURSIVE, MSSQL: WITH)
-        var sql = _sql.Query_GetParentIdsFromDescendantsSql(idsString, depthLimit);
-
-        var parentIds = await _context.QueryScalarListAsync<long>(sql, System.Array.Empty<object>(), cancellationToken);
-
-        return parentIds.ToArray();
-    }
-
-    /// <summary>
-    /// Load objects by ID with remaining filters applied
-    /// </summary>
-    private async Task<List<TreeRedbObject<TProps>>> LoadObjectsByIdsWithFilters<TProps>(
-        long[] objectIds,
-        TreeQueryContext<TProps> context) where TProps : class, new()
-    {
-        if (!objectIds.Any())
-            return new List<TreeRedbObject<TProps>>();
-
-        // Create WhereIn filter by ID
-        // FIX: IsBaseField = true to search in _objects._id instead of EAV field
-        var idsFilter = new InExpression(
-            new redb.Core.Query.QueryExpressions.PropertyInfo("_id", typeof(long), true),
-            objectIds.Cast<object>().ToList());
-
-        // Create new context with ID filter + existing filters
-        var optimizedContext = context.Clone();
-        optimizedContext.TreeFilters = new List<TreeFilter>(
-            context.TreeFilters.Where(f => f.Operator != TreeFilterOperator.HasDescendant));
-
-        // Add ID filter to existing Filter
-        if (optimizedContext.Filter != null)
-        {
-            optimizedContext.Filter = new LogicalExpression(
-                LogicalOperator.And,
-                new FilterExpression[] { optimizedContext.Filter, idsFilter });
-        }
-        else
-        {
-            optimizedContext.Filter = idsFilter;
-        }
-
-        // Execute query through regular path
-        return (List<TreeRedbObject<TProps>>)await ExecuteTreeToListAsync(optimizedContext);
-    }
-
-    /// <summary>
-    /// Add tree filter to JSON dictionary
-    /// </summary>
-    private void AddTreeFilterToJson(Dictionary<string, object> filters, TreeFilter treeFilter)
-    {
-        switch (treeFilter.Operator)
-        {
-            case TreeFilterOperator.HasAncestor:
-                // Polymorphic filter by ancestors with scheme_id and maxDepth support
-                var hasAncestorFilter = new Dictionary<string, object>();
-
-                // Add filtering condition
-                if (treeFilter.FilterConditions != null)
-                {
-                    hasAncestorFilter["condition"] = treeFilter.FilterConditions;
-                }
-
-                // Add scheme_id for polymorphic queries
-                if (treeFilter.TargetSchemeId.HasValue)
-                {
-                    hasAncestorFilter["scheme_id"] = treeFilter.TargetSchemeId.Value;
-                }
-
-                // Add depth limit
-                if (treeFilter.MaxDepth.HasValue)
-                {
-                    hasAncestorFilter["max_depth"] = treeFilter.MaxDepth.Value;
-                }
-
-                filters["$hasAncestor"] = hasAncestorFilter;
-                break;
-
-            case TreeFilterOperator.HasDescendant:
-                // Polymorphic filter by descendants with scheme_id and maxDepth support
-                var hasDescendantFilter = new Dictionary<string, object>();
-
-                // Add filtering condition
-                if (treeFilter.FilterConditions != null)
-                {
-                    hasDescendantFilter["condition"] = treeFilter.FilterConditions;
-                }
-
-                // Add scheme_id for polymorphic queries
-                if (treeFilter.TargetSchemeId.HasValue)
-                {
-                    hasDescendantFilter["scheme_id"] = treeFilter.TargetSchemeId.Value;
-                }
-
-                // Add depth limit
-                if (treeFilter.MaxDepth.HasValue)
-                {
-                    hasDescendantFilter["max_depth"] = treeFilter.MaxDepth.Value;
-                }
-
-                filters["$hasDescendant"] = hasDescendantFilter;
-                break;
-
-            case TreeFilterOperator.Level:
-                if (treeFilter.Value is int level)
-                {
-                    filters["$level"] = level;
-                }
-                else if (treeFilter.FilterConditions != null)
-                {
-                    filters["$level"] = treeFilter.FilterConditions;
-                }
-                break;
-
-            case TreeFilterOperator.IsRoot:
-                filters["$isRoot"] = true;
-                break;
-
-            case TreeFilterOperator.IsLeaf:
-                filters["$isLeaf"] = true;
-                break;
-
-            case TreeFilterOperator.ChildrenOf:
-                filters["$childrenOf"] = treeFilter.Value;
-                break;
-
-            case TreeFilterOperator.DescendantsOf:
-                filters["$descendantsOf"] = new {
-                    ancestor_id = treeFilter.Value,
-                    max_depth = treeFilter.MaxDepth
-                };
-                break;
-
-            default:
-                throw new NotSupportedException($"Tree operator {treeFilter.Operator} is not supported");
-        }
-    }
-
-
 
     /// <summary>
     /// Build JSON for sorting (similar to base provider)
@@ -1556,16 +1045,6 @@ public abstract class TreeQueryProviderBase : ITreeQueryProvider, Grouping.IList
     {
         var facetFilters = _facetBuilder.BuildFacetFilters(context.Filter);
         return Task.FromResult(facetFilters);
-    }
-
-    /// <summary>
-    /// Delete objects by filter. Delegates to base QueryProvider.
-    /// Cascade delete in DB handles children automatically.
-    /// </summary>
-    public async Task<int> ExecuteDeleteAsync(long schemeId, string? filterJson = null, CancellationToken cancellationToken = default)
-    {
-        var baseProvider = CreateQueryProvider();
-        return await baseProvider.ExecuteDeleteAsync(schemeId, filterJson);
     }
 
     /// <summary>

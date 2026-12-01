@@ -56,7 +56,9 @@ public abstract class TreeLevelAnalyticsTestsBase
     {
         ["level1"] = 3, ["level2plus"] = 12, ["depth2"] = 9, ["depth2-above0"] = 9, ["multi-depth1"] = 4, ["none"] = 0,
         ["children-depth2"] = 2, ["children-depth1"] = 2, ["leaves-depth3"] = 6, ["leaves-depth2"] = 0,
-        ["descof-depth1"] = 2, ["descof-under-depth2"] = 4, ["ancestor-depth1"] = 12, ["descendant-depth1"] = 6,
+        ["descof-depth1"] = 2, ["descof-under-depth2"] = 4, ["ancestor-depth1"] = 6, ["descendant-depth1"] = 6,
+        ["ancestor-depth2"] = 12, ["unrooted-ancestor-depth1"] = 6, ["unrooted-ancestor-depth2"] = 12, ["unrooted-ancestor-none-depth1"] = 0,
+        ["ancestor-even-depth1"] = 6, ["depth2-ancestor"] = 6, ["multi-ancestor-even-depth1"] = 4,
         ["lv-children"] = 2, ["lv-descof"] = 4, ["lv-leaves"] = 6, ["lv-two-sets"] = 2, ["lv-multi"] = 8,
         ["lv-multi-nodepth"] = 8, ["lv-depth1"] = 3, ["lv-scheme"] = 15,
         ["multi-depth2-level2plus"] = 4, ["seed-level1"] = 2, ["seed-depth2-level2"] = 2
@@ -84,9 +86,28 @@ public abstract class TreeLevelAnalyticsTestsBase
         "descof-depth1" => Redb.TreeQuery<EmployeeProps>(s.Root).WhereDescendantsOf(s.Children[0], maxDepth: 1),
         // Depth 2 from the first child: its grandchildren and great-grandchildren of the seed tree.
         "descof-under-depth2" => Redb.TreeQuery<EmployeeProps>(s.Root, maxDepth: 2).WhereDescendantsOf(s.Children[0]),
-        // Odd is levels 1 and 3. The matching ancestors are looked for down to depth 1 below the root (the children),
-        // and everything below them is returned: grandchildren and great-grandchildren.
+        // Odd is levels 1 and 3, Even levels 0 and 2. maxDepth counts up from the returned node: 1 = its parent.
+        // The nodes whose parent is Odd: the grandchildren (the great-grandchildren have an Even parent).
         "ancestor-depth1" => Redb.TreeQuery<EmployeeProps>(s.Root).WhereHasAncestor<EmployeeProps>(a => a.Position == "Odd", maxDepth: 1),
+        // Parent or grandparent Odd: the grandchildren and the great-grandchildren.
+        "ancestor-depth2" => Redb.TreeQuery<EmployeeProps>(s.Root).WhereHasAncestor<EmployeeProps>(a => a.Position == "Odd", maxDepth: 2),
+        // Unrooted: at maxDepth 1 Pro reads the children of the matching ancestors as the query's own parents (one statement),
+        // deeper it walks the descendants; both must count the same nodes as the list.
+        "unrooted-ancestor-depth1" => Redb.TreeQuery<EmployeeProps>()
+            .WhereHasAncestor<EmployeeProps>(a => a.Position == "Odd" && a.Department == s.Tag, maxDepth: 1),
+        "unrooted-ancestor-depth2" => Redb.TreeQuery<EmployeeProps>()
+            .WhereHasAncestor<EmployeeProps>(a => a.Position == "Odd" && a.Department == s.Tag, maxDepth: 2),
+        // No ancestor matches: nothing, not every object of the scheme (an empty list of parents is not "no parents").
+        "unrooted-ancestor-none-depth1" => Redb.TreeQuery<EmployeeProps>()
+            .WhereHasAncestor<EmployeeProps>(a => a.Position == "Odd" && a.Department == s.Tag + "-none", maxDepth: 1),
+        // Parent Even: the great-grandchildren under the Even grandchildren. The root is the start of the query, not a
+        // matching ancestor, so the children do not count.
+        "ancestor-even-depth1" => Redb.TreeQuery<EmployeeProps>(s.Root).WhereHasAncestor<EmployeeProps>(a => a.Position == "Even", maxDepth: 1),
+        // The depth of the query still counts from its root: down to the grandchildren, of which those under an Odd node.
+        "depth2-ancestor" => Redb.TreeQuery<EmployeeProps>(s.Root, maxDepth: 2).WhereHasAncestor<EmployeeProps>(a => a.Position == "Odd"),
+        // Two children as the start: the ancestors are looked for below them, the result stays below them. Their
+        // grandchildren of the seed tree have an Even parent: 2 under each.
+        "multi-ancestor-even-depth1" => Redb.TreeQuery<EmployeeProps>(s.Children.Take(2)).WhereHasAncestor<EmployeeProps>(a => a.Position == "Even", maxDepth: 1),
         // A child at level 3: the grandchildren; without the depth also the children.
         "descendant-depth1" => Redb.TreeQuery<EmployeeProps>(s.Root).WhereHasDescendant<EmployeeProps>(d => d.Position == "Odd", maxDepth: 1),
         // WhereLevel over every form of the tree source. l >= 1 keeps every node below the start in each of them.
@@ -158,12 +179,10 @@ public abstract class TreeLevelAnalyticsTestsBase
 
     private sealed record MixedTree(long Root, long[] Divisions, string Tag);
 
-    // 4.7.x leaves out the cases "mixed-ancestor-depth1" and "mixed-query-depth3": they hold the maxDepth of
-    // WhereHasAncestor counted up from the returned object, which changes in 4.8.0; in 4.7.x maxDepth keeps its meaning.
     private static readonly Dictionary<string, int> MixedExpected = new()
     {
-        ["mixed-ancestor"] = 2, ["mixed-ancestor-depth2"] = 2, ["mixed-ancestor-any"] = 3,
-        ["mixed-multi"] = 3,
+        ["mixed-ancestor"] = 2, ["mixed-ancestor-depth1"] = 1, ["mixed-ancestor-depth2"] = 2, ["mixed-ancestor-any"] = 3,
+        ["mixed-multi"] = 3, ["mixed-query-depth3"] = 2,
         ["mixed-descof"] = 2, ["mixed-descof-depth2"] = 1, ["mixed-leaves-descof"] = 2,
         ["unrooted"] = 4, ["unrooted-level1"] = 1, ["unrooted-level3"] = 2, ["unrooted-level-gt2"] = 3,
         ["unrooted-ancestor"] = 2, ["unrooted-ancestor-any"] = 3
@@ -180,6 +199,7 @@ public abstract class TreeLevelAnalyticsTestsBase
         // Every employee below the first department, which lies under a division: two, one of them under a team.
         "mixed-ancestor" => Redb.TreeQuery<EmployeeProps>(s.Root).WhereHasAncestor<DepartmentProps>(d => d.Code == s.Tag + "-A"),
         // maxDepth counts up from the employee: the parent is the department for one of them, a team for the other.
+        "mixed-ancestor-depth1" => Redb.TreeQuery<EmployeeProps>(s.Root).WhereHasAncestor<DepartmentProps>(d => d.Code == s.Tag + "-A", maxDepth: 1),
         "mixed-ancestor-depth2" => Redb.TreeQuery<EmployeeProps>(s.Root).WhereHasAncestor<DepartmentProps>(d => d.Code == s.Tag + "-A", maxDepth: 2),
         // Any department: every employee except the one right under the root.
         "mixed-ancestor-any" => Redb.TreeQuery<EmployeeProps>(s.Root).WhereHasAncestor<DepartmentProps>(d => d.Name == s.Tag),
@@ -187,6 +207,7 @@ public abstract class TreeLevelAnalyticsTestsBase
         "mixed-multi" => Redb.TreeQuery<EmployeeProps>(s.Divisions).WhereHasAncestor<DepartmentProps>(d => d.Name == s.Tag),
         // The depth of the query counts from the root: division 1, department 2, the employees under the departments 3,
         // the one under the team 4.
+        "mixed-query-depth3" => Redb.TreeQuery<EmployeeProps>(s.Root, maxDepth: 3).WhereHasAncestor<DepartmentProps>(d => d.Name == s.Tag),
         // The employees below the first division: under its department, one of them under a team.
         "mixed-descof" => Redb.TreeQuery<EmployeeProps>(s.Root).WhereDescendantsOf(s.Divisions[0]),
         // Two levels below the division: the department and the employee right under it.

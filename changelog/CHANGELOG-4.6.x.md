@@ -94,7 +94,7 @@ Newer releases: [CHANGELOG.md](../CHANGELOG.md).
   the leaves within it, as the other providers do. Packages: `redb.Postgres`, `redb.MSSql`, `redb.SQLite`.
 - **Free: `WhereLevel` on `TreeQuery(node)` counted levels from the root of the whole tree; it now counts from the node
   the query starts from, as `maxDepth` and Pro do.** `TreeQuery<T>()` without a start node is unchanged. Packages: `redb.Postgres`, `redb.MSSql`, `redb.SQLite`.
-- **Free: `TreeQuery(root, maxDepth)` returned the whole subtree** (4.0.0 to 4.5.1), and a subtree deeper than the props
+- **Free: `TreeQuery(root, maxDepth)` returned the whole subtree** (3.0.0 to 4.5.1), and a subtree deeper than the props
   depth (10 by default) was cut there. Lists, counts and analytics of a tree query now stop at `maxDepth`, and without it
   they cover the whole subtree. Packages: `redb.Postgres`, `redb.MSSql`, `redb.SQLite`.
 - **Pro: `GroupByArray` ran several metadata queries per call**, one for each segment of the array path and each element

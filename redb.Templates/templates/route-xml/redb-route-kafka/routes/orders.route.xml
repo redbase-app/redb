@@ -13,11 +13,11 @@
   </onException>
 
   <!-- Producer: an order every {{orders.period:5000}} ms. The record key is the order id
-       (header redbKafka.Key), so all records of one order land in one partition, in order.
+       (header CamelKafkaKey), so all records of one order land in one partition, in order.
        Every fifth order has amount 0 and fails in the consumer. -->
   <route id="modulectx-orders-out" description="Publishes a test order to the topic orders">
     <from uri="timer://modulectx-orders?period={{orders.period:5000}}"/>
-    <setHeader name="redbKafka.Key" expr="order-${header.CamelTimerCounter}"/>
+    <setHeader name="CamelKafkaKey" expr="order-${header.CamelTimerCounter}"/>
     <choice>
       <when expr="header.CamelTimerCounter % 5 == 0">
         <setBody expr='{"id":"order-${header.CamelTimerCounter}","amount":0}'/>
@@ -42,7 +42,7 @@
       </when>
     </choice>
     <log level="Information" showRouteId="true">
-      <message>order processed: ${body} (partition ${header.redbKafka.Partition}, offset ${header.redbKafka.Offset})</message>
+      <message>order processed: ${body} (partition ${header.CamelKafkaPartition}, offset ${header.CamelKafkaOffset})</message>
     </log>
   </route>
 

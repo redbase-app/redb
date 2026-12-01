@@ -462,6 +462,60 @@ public abstract class PvtPrefilterEquivalenceTestsBase
             .OrderBy(e => e.Age).ThenByRedb(o => o.Id).Take(100),
         "array membership is not a row predicate; the planner must give up on the whole disjunction");
 
+    // An OR of several Contains over one array is one read of its elements with the values in a list (SQL Server folds
+    // it); the answers stay those of the other form.
+    [Fact]
+    public Task ArrayContains_OrOfSeveral_SameResults() => AssertSameAsync(
+        () => Redb.Query<EmployeeProps>()
+            .Where(e => e.Skills != null && (e.Skills.Contains("C#") || e.Skills.Contains("Python") || e.Skills.Contains("SQL")))
+            .OrderBy(e => e.Age).ThenByRedb(o => o.Id).Take(100),
+        "the OR of the memberships is the membership of any of the values");
+
+    [Fact]
+    public Task ArrayContains_OrOfSeveral_WithAnotherCondition_SameResults() => AssertSameAsync(
+        () => Redb.Query<EmployeeProps>()
+            .Where(e => e.Skills!.Contains("C#") || e.Department.Contains("Marketing") || e.Skills!.Contains("Python"))
+            .OrderBy(e => e.Age).ThenByRedb(o => o.Id).Take(100),
+        "the memberships fold, the other condition stays beside them");
+
+    [Fact]
+    public Task ArrayContains_NotOfAnOr_SameResults() => AssertSameAsync(
+        () => Redb.Query<EmployeeProps>()
+            .Where(e => !(e.Skills!.Contains("C#") || e.Skills!.Contains("Python")))
+            .OrderBy(e => e.Age).ThenByRedb(o => o.Id).Take(100),
+        "the negation of the folded membership is the negation of the OR");
+
+    // A Contains as the narrow condition drives the objects from the element rows (PostgreSQL), each object once: the
+    // answers of pages, counts and sums stay those of the form over every object.
+    [Fact]
+    public Task ArrayContains_Drives_Page_SameResults() => AssertSameAsync(
+        () => Redb.Query<EmployeeProps>()
+            .Where(e => e.Skills!.Contains("Azure"))
+            .OrderByRedb(o => o.Id).Take(100),
+        "the objects read off the element rows are those that hold the value, each once");
+
+    [Fact]
+    public Task ArrayContains_TwoOfOneArray_Drive_SameResults() => AssertSameAsync(
+        () => Redb.Query<EmployeeProps>()
+            .Where(e => e.Skills!.Contains("C#") && e.Skills!.Contains("SQL"))
+            .OrderByRedb(o => o.Id).Take(100),
+        "both values are held in two element rows of one object; one row equal to both would lose it");
+
+    [Fact]
+    public async Task ArrayContains_Drives_CountAndSum_SameResults()
+    {
+        await SeedAsync();
+        var (off, on) = await BothAsync(async () =>
+        {
+            var count = await Redb.Query<EmployeeProps>().Where(e => e.Skills!.Contains("Azure")).CountAsync();
+            var withAge = await Redb.Query<EmployeeProps>().Where(e => e.Skills!.Contains("Azure") && e.Age >= 30).CountAsync();
+            var sum = await Redb.Query<EmployeeProps>().Where(e => e.Skills!.Contains("Azure")).SumAsync(e => e.Age);
+            return (count, withAge, sum);
+        });
+        on.Should().Be(off, "each object once in the count and in the sum");
+        on.count.Should().BeGreaterThan(0, "the seed holds Azure in every fifth skill set");
+    }
+
     [Fact]
     public Task NestedObjectField_WithOr_SameResults() => AssertSameAsync(
         () => Redb.Query<EmployeeProps>()

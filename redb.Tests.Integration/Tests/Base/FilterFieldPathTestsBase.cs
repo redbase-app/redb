@@ -7,9 +7,10 @@ using redb.Tests.Integration.Models;
 namespace redb.Tests.Integration.Tests.Base;
 
 /// <summary>
-/// The field path of a filter is a chain of fields of the queried object. An array or list element by index and a method
-/// call inside the path are refused with one message: the parser used to drop the part before them, so
-/// <c>Items[0].Name == "top"</c> filtered by the field Name of the object itself and returned it.
+/// The field path of a filter is a chain of fields of the queried object. A method call inside the path is refused with
+/// one message, and so is an array or list element by index on the free providers: the parser used to drop the part
+/// before them, so <c>Items[0].Name == "top"</c> filtered by the field Name of the object itself and returned it.
+/// redb Pro reads the element (ElementIndexFilterTestsBase has the full set).
 /// The paths that are supported keep answering: a field, a field of a nested class, Nullable Value and HasValue,
 /// Length and Count, a dictionary entry by key (Contains over an array of simple values and Any over an array of list
 /// items have their own classes: ArrayTestsBase, ListTestsBase).
@@ -43,14 +44,47 @@ public abstract class FilterFieldPathTestsBase
         return Redb.Query<FieldPathProps>().WhereRedb(o => o.Id == id);
     }
 
+    /// <summary>redb Pro reads an element by index in a filter; the free providers refuse it.</summary>
+    protected virtual bool ReadsElementsByIndex => false;
+
+    public static IEnumerable<object[]> ElementPaths()
+    {
+        // Each of these compared the top-level field of the same name and returned the object. The free providers
+        // refuse them; redb Pro reads the element, whose Name is "inner", Rank 7 and Score null.
+        yield return ["array-index", (Expression<Func<FieldPathProps, bool>>)(p => p.Items![0].Name == "top"), "Items", false];
+        yield return ["list-index", (Expression<Func<FieldPathProps, bool>>)(p => p.Parts![0].Rank == 1), "Parts", false];
+        yield return ["array-index-null", (Expression<Func<FieldPathProps, bool>>)(p => p.Items![0].Score == null), "Items", true];
+        yield return ["array-index-string-method", (Expression<Func<FieldPathProps, bool>>)(p => p.Items![0].Name.StartsWith("to")), "Items", false];
+        yield return ["array-index-element-field", (Expression<Func<FieldPathProps, bool>>)(p => p.Items![0].Name == "inner"), "Items", true];
+    }
+
+    [Theory]
+    [MemberData(nameof(ElementPaths))]
+    public async Task ElementByIndex_IsReadInPro_AndRefusedInFree(
+        string kind, Expression<Func<FieldPathProps, bool>> predicate, string named, bool matchesInPro)
+    {
+        var q = await SeedAsync();
+
+        if (ReadsElementsByIndex)
+        {
+            (await q.Where(predicate).ToListAsync()).Should().HaveCount(matchesInPro ? 1 : 0, $"case {kind}");
+            return;
+        }
+
+        var act = () => q.Where(predicate).ToListAsync();
+        var ex = (await act.Should().ThrowAsync<NotSupportedException>($"case {kind}")).Which;
+        ex.Message.Should().Contain(named).And.Contain("Contains(").And.Contain("Any(").And.Contain("dictionary");
+    }
+
     public static IEnumerable<object[]> RefusedPaths()
     {
-        // Each of these compared the top-level field of the same name and returned the object.
-        yield return ["array-index", (Expression<Func<FieldPathProps, bool>>)(p => p.Items![0].Name == "top"), "Items"];
-        yield return ["list-index", (Expression<Func<FieldPathProps, bool>>)(p => p.Parts![0].Rank == 1), "Parts"];
         yield return ["first", (Expression<Func<FieldPathProps, bool>>)(p => p.Items!.First().Name == "top"), "First()"];
-        yield return ["array-index-null", (Expression<Func<FieldPathProps, bool>>)(p => p.Items![0].Score == null), "Items"];
-        yield return ["array-index-string-method", (Expression<Func<FieldPathProps, bool>>)(p => p.Items![0].Name.StartsWith("to")), "Items"];
+        // Not a field of the queried object under the dictionary or the string method: refused with the same
+        // NotSupportedException and message (these three threw ArgumentException with wordings of their own).
+        yield return ["contains-key-not-on-a-field", (Expression<Func<FieldPathProps, bool>>)(p => (p.ByKey ?? new Dictionary<string, FieldPathItem>()).ContainsKey("k")), "ByKey"];
+        yield return ["dictionary-indexer-not-on-a-field", (Expression<Func<FieldPathProps, bool>>)(p => (p.ByKey ?? new Dictionary<string, FieldPathItem>())["k"].Name == "entry"), "ByKey"];
+        yield return ["string-method-not-on-a-field", (Expression<Func<FieldPathProps, bool>>)(p => (p.Main ?? new FieldPathItem()).Name.StartsWith("ma")), "Main"];
+        yield return ["dictionary-entry-not-on-a-field", (Expression<Func<FieldPathProps, bool>>)(p => (p.ByKey ?? new Dictionary<string, FieldPathItem>())["k"] != null), "ByKey"];
     }
 
     [Theory]
@@ -82,6 +116,7 @@ public abstract class FilterFieldPathTestsBase
         yield return ["list-count", (Expression<Func<FieldPathProps, bool>>)(p => p.Parts!.Count == 1), true];
         yield return ["dictionary-entry", (Expression<Func<FieldPathProps, bool>>)(p => p.ByKey!["k"].Name == "entry"), true];
         yield return ["dictionary-entry-miss", (Expression<Func<FieldPathProps, bool>>)(p => p.ByKey!["k"].Name == "top"), false];
+        yield return ["coalesce-then-string-function", (Expression<Func<FieldPathProps, bool>>)(p => (p.Name ?? "").ToLower() == "top"), true];
         // Nullable Value and HasValue over a dictionary entry: the path is the entry, not a member chain.
         yield return ["dictionary-nullable-value", (Expression<Func<FieldPathProps, bool>>)(p => p.Scores!["a"].Value == 1), true];
         yield return ["dictionary-nullable-value-miss", (Expression<Func<FieldPathProps, bool>>)(p => p.Scores!["a"].Value == 2), false];

@@ -79,16 +79,7 @@ internal static class RedbTelemetry
 
         // The exception is always recorded; only the error status is withheld for a caller's
         // cancellation, which is not a failure of the database.
-#if NET9_0_OR_GREATER
         activity.AddException(ex);
-#else
-        activity.AddEvent(new ActivityEvent("exception", tags: new ActivityTagsCollection
-        {
-            { "exception.type", ex.GetType().FullName },
-            { "exception.message", ex.Message },
-            { "exception.stacktrace", ex.ToString() },
-        }));
-#endif
         if (ex is not OperationCanceledException)
             activity.SetStatus(ActivityStatusCode.Error, ex.Message);
     }

@@ -86,7 +86,7 @@ public static class PostgresOptionsExtensions
         services.AddScoped<IUserProvider, PostgresUserProvider>();
         services.AddScoped<IPermissionProvider, PostgresPermissionProvider>();
         services.AddScoped<IRedbObjectSerializer, SystemTextJsonRedbSerializer>();
-        services.AddScoped<Core.Configuration.IUserConfigurationService, Configuration.UserConfigurationService>();
+        services.AddScoped<Core.Configuration.IUserConfigurationService, Core.Configuration.UserConfigurationService>();
         
         // Query providers
         services.AddScoped<ILazyPropsLoader, LazyPropsLoader>();

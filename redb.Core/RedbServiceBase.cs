@@ -1,3 +1,4 @@
+#pragma warning disable CS0618 // implements or uses the deprecated object permissions and roles (RedbDeprecation)
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using redb.Core.Caching;
@@ -27,7 +28,7 @@ namespace redb.Core;
 /// Contains all common logic for delegating to providers.
 /// Provider-specific implementations (Postgres, MSSQL) inherit from this class.
 /// </summary>
-public abstract class RedbServiceBase : IRedbService
+public abstract partial class RedbServiceBase : IRedbService
 {
     private readonly IRedbContext _context;
     private readonly ISchemeSyncProvider _schemeSync;
@@ -170,7 +171,8 @@ public abstract class RedbServiceBase : IRedbService
     protected abstract ITreeProvider CreateTreeProvider(
         IRedbContext context, IObjectStorageProvider objectStorage, IPermissionProvider permissionProvider,
         IRedbObjectSerializer serializer, IRedbSecurityContext securityContext,
-        ISchemeSyncProvider schemeSync, RedbServiceConfiguration config, ILogger? logger);
+        ISchemeSyncProvider schemeSync, RedbServiceConfiguration config, ILogger? logger,
+        Interception.RedbSaveInterceptorPipeline? saveInterceptors);
     
     /// <summary>
     /// Create lazy props loader.
@@ -246,11 +248,13 @@ public abstract class RedbServiceBase : IRedbService
         _roleProvider = CreateRoleProvider(_context, _securityContext, _logger);
         _listProvider = CreateListProvider(_context, _configuration, _schemeSync, _logger);
         
+        // One interceptor pipeline for the storage and the tree: DeleteSubtreeAsync fires the delete interceptors too.
+        var saveInterceptors = ResolveSaveInterceptors();
         _objectStorage = CreateObjectStorageProvider(_context, _serializer, _permissionProvider,
             _securityContext, _schemeSync, _configuration, _listProvider, _logger,
-            ResolveSaveInterceptors());
+            saveInterceptors);
         _treeProvider = CreateTreeProvider(_context, _objectStorage, _permissionProvider, 
-            _serializer, _securityContext, _schemeSync, _configuration, _logger);
+            _serializer, _securityContext, _schemeSync, _configuration, _logger, saveInterceptors);
         
         // A data object owns no connection (owner decision 2026-09-15, plan docs/V4/PROPS_CACHE_PROD_AND_TAILS_PLAN.md
         // §4.1): RedbListItem.Object and the Props of reference stubs load on the live scope of whoever reads them. This
@@ -362,6 +366,12 @@ public abstract class RedbServiceBase : IRedbService
 
     /// <inheritdoc />
     public IDisposable BeginAccess() => RedbAmbientScope.Push(this);
+
+    /// <inheritdoc />
+    public virtual IDisposable WithQueryPlanner(bool enabled) => redb.Core.Query.QueryPlannerScope.Unchanged;
+
+    /// <summary>Opens a query planner block for the calling flow; the tiers that have a planner return it from <see cref="WithQueryPlanner"/>.</summary>
+    protected static IDisposable PushQueryPlanner(bool enabled) => redb.Core.Query.QueryPlannerScope.Push(enabled);
 
     /// <inheritdoc />
     public async Task<IReadOnlyDictionary<long, IRedbObject>> LoadLinkedObjectsAsync(
@@ -507,6 +517,11 @@ public abstract class RedbServiceBase : IRedbService
     
     public Task<IRedbScheme> SyncSchemeAsync<TProps>(CancellationToken cancellationToken = default) where TProps : class
         => _schemeSync.SyncSchemeAsync<TProps>(cancellationToken);
+
+    /// <inheritdoc />
+    public Task<Models.RedbDropReport> DropUnknownStructuresAsync<TProps>(bool dryRun = true, CancellationToken cancellationToken = default)
+        where TProps : class
+        => _schemeSync.DropUnknownStructuresAsync<TProps>(dryRun, cancellationToken);
 
     public Task<IRedbScheme?> GetSchemeByTypeAsync<TProps>(CancellationToken cancellationToken = default) where TProps : class
         => _schemeSync.GetSchemeByTypeAsync<TProps>(cancellationToken);
@@ -1089,6 +1104,9 @@ public abstract class RedbServiceBase : IRedbService
         // 1a. Problems of the schema that need a person: logged as errors at every start, listed by SchemaProblems.
         await CheckSchemaCoreAsync(logAll: true, CancellationToken.None);
 
+        // 1b. Indexes the database lacks or has otherwise than a fresh one: reported, never built at start-up.
+        await ReportIndexesOnStartAsync();
+
         // 2-3. Sync all schemes with RedbSchemeAttribute, then the UserConfigurationProps scheme. Each sync takes the
         //      schema lock itself, and only when it has something to write: a start with nothing changed takes no lock.
         await AutoSyncSchemesAsync(assemblies);
@@ -1222,6 +1240,7 @@ public abstract class RedbServiceBase : IRedbService
             }
 
             _logger?.LogInformation("v2-pvt module bundle applied.");
+            ModuleStep = (true, deployed);
 
             // With every module upgrade, under the same lock.
             await EnsureRootStructureKeyAsync();
@@ -1488,6 +1507,7 @@ public abstract class RedbServiceBase : IRedbService
                     await ExecuteSchemaScriptAsync(sql);
 
                     _logger?.LogInformation("REDB database schema created successfully.");
+                    ModuleStep = (true, null);
                     return;
                 }
             }
@@ -1605,11 +1625,7 @@ public abstract class RedbServiceBase : IRedbService
     
     private static IEnumerable<Assembly> GetAllLoadedAssemblies()
     {
-#if NET5_0_OR_GREATER
         return AssemblyLoadContext.Default.Assemblies;
-#else
-        return AppDomain.CurrentDomain.GetAssemblies();
-#endif
     }
     
     private static IEnumerable<Type> GetTypesWithRedbSchemeAttribute(Assembly assembly)

@@ -7,4 +7,6 @@ namespace redb.Tests.Integration.Tests.SqlitePro;
 public class SqliteProOlderModelTests : OlderModelTestsBase
 {
     public SqliteProOlderModelTests(SqliteProFixture fixture) : base(fixture.Redb) { }
+
+    protected override string GuidLiteral(Guid value) => $"x'{value:N}'";
 }

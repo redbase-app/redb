@@ -7,4 +7,6 @@ namespace redb.Tests.Integration.Tests.MsSqlPro;
 public class MsSqlProProjectionTests : ProjectionTestsBase
 {
     public MsSqlProProjectionTests(MsSqlProFixture fixture) : base(fixture.Redb) { }
+
+    protected override bool ReadsOnlyProjectedRows => true;
 }

@@ -1,3 +1,4 @@
+#pragma warning disable CS0618 // implements or uses the deprecated object permissions and roles (RedbDeprecation)
 using redb.Core;
 using redb.Core.Extensions;
 using redb.Tests.Integration.Fixtures;

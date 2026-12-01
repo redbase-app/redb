@@ -140,12 +140,23 @@ public abstract partial class SchemeSyncProviderBase : ISchemeSyncProvider, ISch
             ClrSchemeTypeIndex.ThrowIfNameConflict(explicitName, type);
         }
 
+        // RedbScheme.RenamedFrom: the previous names the class declares, newest first.
+        var declaredPrevious = GetDeclaredPreviousSchemeNames(type, targetName);
+
         // 1. Try the target name first.
         var existingScheme = await Context.QueryFirstOrDefaultAsync<RedbScheme>(
             Sql.Schemes_SelectByName(), new object[] { targetName }, cancellationToken);
 
         if (existingScheme != null)
         {
+            // A declared previous name still stored next to the scheme: each may hold objects.
+            foreach (var previousName in declaredPrevious)
+            {
+                var strayId = await Context.ExecuteScalarAsync<long?>(Sql.Schemes_ExistsByName(), new object[] { previousName }, cancellationToken);
+                if (strayId.HasValue)
+                    throw RedbRenameConflictException.SchemeBothStored(type, targetName, previousName, existingScheme.Id, strayId.Value);
+            }
+
             // The rename already happened, so nothing should still sit under a previous name. If
             // something does, the type maps to two schemes at once — an older binary re-created the
             // old one after the rename — and objects are quietly being split between them. Fail loudly;
@@ -174,7 +185,28 @@ public abstract partial class SchemeSyncProviderBase : ISchemeSyncProvider, ISch
             return existingScheme;
         }
 
-        // 2-3. Fallback: find the scheme under a previous name and rename it in place.
+        // 2. The previous names the class declares: the one stored is renamed in place.
+        var declaredStored = new List<(string Name, RedbScheme Scheme)>();
+        foreach (var previousName in declaredPrevious)
+        {
+            var stored = await Context.QueryFirstOrDefaultAsync<RedbScheme>(
+                Sql.Schemes_SelectByName(), new object[] { previousName }, cancellationToken);
+            if (stored != null)
+                declaredStored.Add((previousName, stored));
+        }
+        if (declaredStored.Count > 1)
+            throw RedbRenameConflictException.SchemeSeveralStored(type, targetName,
+                declaredStored.Select(s => (s.Name, s.Scheme.Id)).ToList());
+        if (declaredStored.Count == 1)
+        {
+            var (previousName, renamedScheme) = declaredStored[0];
+            await RenameSchemeAsync(renamedScheme, previousName, targetName, type, cancellationToken);
+            await SyncSchemeNameSpaceAsync(type, renamedScheme, nameSpace);
+            await SyncSchemeAliasAsync(renamedScheme, alias);
+            return renamedScheme;
+        }
+
+        // 3. Fallback: find the scheme under a previous name and rename it in place.
         //      FullName covers "type used to live by its CLR name"; the short name covers schemes
         //      created by redb versions that predate FullName naming. Dropping the short-name step
         //      would silently orphan those old databases.
@@ -213,36 +245,15 @@ public abstract partial class SchemeSyncProviderBase : ISchemeSyncProvider, ISch
                 }
             }
 
-            BeforeSchemeWrite();
-            var hasTransaction = Context.CurrentTransaction != null;
-            Logger?.LogInformation(
-                "Renaming scheme '{OldName}' to '{NewName}' (ID: {SchemeId}, InTransaction: {InTx})",
-                previousName, targetName, legacyScheme.Id, hasTransaction);
-
-            var rowsAffected = await Context.ExecuteAsync(Sql.Schemes_UpdateName(), new object[] { targetName, legacyScheme.Id }, cancellationToken);
-            if (rowsAffected == 0)
-            {
-                Logger?.LogWarning(
-                    "Rename UPDATE affected 0 rows for scheme ID {SchemeId}. SQL: {Sql}",
-                    legacyScheme.Id, Sql.Schemes_UpdateName());
-            }
-
-            legacyScheme.Name = targetName;
-
-            // Three keys: the id, the name it was found under, and the target name (in case a stale
-            // entry sits there). The process-global name -> Type index is refreshed immediately rather
-            // than waiting for the next assembly rescan.
-            Cache.InvalidateScheme(legacyScheme.Id);
-            Cache.InvalidateScheme(previousName);
-            Cache.InvalidateScheme(targetName);
-            ClrSchemeTypeIndex.Register(targetName, type);
-
+            await RenameSchemeAsync(legacyScheme, previousName, targetName, type, cancellationToken);
             await SyncSchemeNameSpaceAsync(type, legacyScheme, nameSpace);
             await SyncSchemeAliasAsync(legacyScheme, alias);
             return legacyScheme;
         }
 
-        // 4. Nothing to rename — create the scheme.
+        // 4. Nothing to rename — create the scheme, unless the name is one a stored scheme was renamed from and this
+        //    application has no class of that scheme: then the class predates the rename.
+        await CheckSchemeRenamedAwayAsync(type, targetName, cancellationToken);
         BeforeSchemeWrite();
         var newId = await Context.NextObjectIdAsync();
         var newScheme = new RedbScheme
@@ -345,7 +356,28 @@ public abstract partial class SchemeSyncProviderBase : ISchemeSyncProvider, ISch
         var existingStructures = await Context.QueryAsync<RedbStructure>(Sql.Structures_SelectByScheme(), new object[] { scheme.Id }, cancellationToken);
         var structuresToKeep = new List<long>();
 
-        await SyncStructuresRecursively(typeof(TProps), scheme.Id, null, existingStructures, structuresToKeep);
+        // The version rule (RedbSchemeAttribute.Version): only a class of a higher version than the one the database
+        // recorded deletes structures or changes their type; the same version adds what it lacks; a lower version (an
+        // older build next to a newer one) changes nothing. The stored row is read here, not from the cache: another
+        // node may have raised it since.
+        var classVersion = GetRedbSchemeAttribute<TProps>()?.Version ?? 0;
+        var storedVersion = (await Context.QueryFirstOrDefaultAsync<RedbScheme>(
+            Sql.Schemes_SelectById(), new object[] { scheme.Id }, cancellationToken))?.Version ?? 0;
+        if (classVersion < storedVersion)
+        {
+            Logger?.LogWarning(
+                "REDB schema sync: scheme '{SchemeName}' (id={SchemeId}) was synchronised by version {StoredVersion} of its " +
+                "Props class; this process runs version {ClassVersion} ({ClassType}) and changes none of its structures. " +
+                "Upgrade this process; its saves keep the fields it does not know or refuse.",
+                scheme.Name, scheme.Id, storedVersion, classVersion, typeof(TProps).FullName);
+            return existingStructures.Cast<IRedbStructure>().ToList();
+        }
+        var gate = new SyncGate
+        {
+            Destructive = classVersion > storedVersion || Configuration.DefaultDestructiveSyncAtEqualVersion
+        };
+
+        await SyncStructuresRecursively(typeof(TProps), scheme.Id, scheme.Name, null, existingStructures, structuresToKeep, gate: gate);
 
         // A second copy of a kept field (a duplicate root structure left by nodes that synced before the schema lock) is
         // not an extra field: which copy holds an object's value depends on the node that saved it. Deleting it would
@@ -376,7 +408,13 @@ public abstract partial class SchemeSyncProviderBase : ISchemeSyncProvider, ISch
         }
 
         int deletedCount = 0;
-        if (strictDeleteExtra)
+        if (strictDeleteExtra && !gate.Destructive)
+        {
+            gate.Held.AddRange(existingStructures
+                .Where(s => !structuresToKeep.Contains(s.Id) && !duplicates.Contains(s.Id))
+                .Select(s => $"'{s.Name}' (structure {s.Id}) kept with its values, the class does not declare it"));
+        }
+        else if (strictDeleteExtra)
         {
             var idsToDelete = existingStructures
                 .Where(s => !structuresToKeep.Contains(s.Id) && !duplicates.Contains(s.Id))
@@ -406,6 +444,14 @@ public abstract partial class SchemeSyncProviderBase : ISchemeSyncProvider, ISch
 
                 deletedCount = await Context.ExecuteAsync(Sql.Structures_DeleteByIds(idsToDelete), System.Array.Empty<object>(), cancellationToken);
             }
+        }
+
+        // The version the class synchronised with; never lowered (the statement compares).
+        if (classVersion > storedVersion)
+        {
+            BeforeSchemeWrite();
+            await Context.ExecuteAsync(Sql.Schemes_UpdateVersion(), new object[] { classVersion, scheme.Id }, cancellationToken);
+            Cache.InvalidateScheme(scheme.Id);
         }
 
         if (deletedCount > 0 || structuresToKeep.Count > 0)
@@ -443,6 +489,19 @@ public abstract partial class SchemeSyncProviderBase : ISchemeSyncProvider, ISch
         // recompute where the attribute just appeared, the encoder version moved, or a SQL-side
         // writer left rows unhashed (see SchemeSyncProviderBase.Unique.cs).
         await EnsureUniqueKeysAsync(scheme, updatedStructures);
+
+        // Logged last, once per sync of the scheme: a check pass that still has a write ahead leaves before this line and
+        // the writing pass logs it, so a start logs one line per scheme. Saves and queries do not sync, so they never log it.
+        if (gate.Held.Count > 0)
+        {
+            Logger?.LogWarning(
+                "REDB schema sync: scheme '{SchemeName}' (id={SchemeId}), Props class {ClassType} version {ClassVersion}, " +
+                "database version {StoredVersion}: {Count} change(s) that take data away were not applied: [{Items}]. " +
+                "Raise RedbScheme.Version on the class to apply them, or call DropUnknownStructuresAsync for the fields it no " +
+                "longer declares.",
+                scheme.Name, scheme.Id, typeof(TProps).FullName, classVersion, storedVersion, gate.Held.Count,
+                string.Join("; ", gate.Held));
+        }
 
         return updatedStructures.Cast<IRedbStructure>().ToList();
     }
@@ -504,9 +563,9 @@ public abstract partial class SchemeSyncProviderBase : ISchemeSyncProvider, ISch
     // ============================================================
 
     private async Task SyncStructuresRecursively(
-        Type type, long schemeId, long? parentId,
+        Type type, long schemeId, string schemeName, long? parentId,
         List<RedbStructure> existingStructures, List<long> structuresToKeep,
-        HashSet<Type>? visitedTypes = null, bool pathHasCollection = false)
+        HashSet<Type>? visitedTypes = null, bool pathHasCollection = false, SyncGate? gate = null)
     {
         visitedTypes ??= [];
         if (visitedTypes.Contains(type)) return;
@@ -516,6 +575,9 @@ public abstract partial class SchemeSyncProviderBase : ISchemeSyncProvider, ISch
             .Where(p => !ShouldIgnoreProperty(p))
             .ToArray();
         var nullabilityContext = new NullabilityInfoContext();
+
+        // [RedbRename]: a class older than a rename stored at this level stops here, before anything is written.
+        CheckRenamedAway(schemeName, type, properties, parentId, existingStructures);
 
         foreach (var property in properties)
         {
@@ -566,12 +628,14 @@ public abstract partial class SchemeSyncProviderBase : ISchemeSyncProvider, ISch
             var isReferenceShaped = baseType.IsGenericType && baseType.GetGenericTypeDefinition() == typeof(Models.Entities.RedbObject<>);
             var isLazy = isReferenceShaped && lazyGetter is { IsVirtual: true, IsFinal: false };
 
-            var existingStructure = existingStructures
-                .FirstOrDefault(s => s.Name == structureName && s.IdParent == parentId);
+            // [RedbRename] first: the stored structure of a previous name is renamed in place, and the type, alias and
+            // flag updates below apply to it as to any structure found under its name.
+            var existingStructure = await MatchStructureAsync(schemeName, type, property, properties, parentId, existingStructures);
 
+            var shapeApplied = true;
             if (existingStructure != null)
             {
-                await UpdateExistingStructure(existingStructure, typeId, typeName, isDictionary, isArray, keyTypeId, structureAlias, isRequired, isLazy);
+                shapeApplied = await UpdateExistingStructure(existingStructure, typeId, typeName, isDictionary, isArray, keyTypeId, structureAlias, isRequired, isLazy, gate, schemeName);
                 structuresToKeep.Add(existingStructure.Id);
             }
             else
@@ -600,7 +664,7 @@ public abstract partial class SchemeSyncProviderBase : ISchemeSyncProvider, ISch
                 uniqueTarget.Tags = tagsAttribute.Tags;
             }
 
-            if (IsBusinessClass(baseType))
+            if (IsBusinessClass(baseType) && shapeApplied)
             {
                 var currentStructureId = existingStructure?.Id ??
                     existingStructures.Last(s => s.Name == structureName && s.IdParent == parentId).Id;
@@ -608,18 +672,52 @@ public abstract partial class SchemeSyncProviderBase : ISchemeSyncProvider, ISch
                 // S2: a collection anywhere on the path poisons uniqueness for everything below -
                 // the elements of every object share one structure, so a key there would mean one
                 // value across all elements of all objects. Thread the mark down the descent.
-                await SyncStructuresRecursively(baseType, schemeId, currentStructureId, existingStructures, structuresToKeep, visitedTypes,
-                    pathHasCollection || isArray || isDictionary);
+                await SyncStructuresRecursively(baseType, schemeId, schemeName, currentStructureId, existingStructures, structuresToKeep, visitedTypes,
+                    pathHasCollection || isArray || isDictionary, gate);
             }
         }
         
         visitedTypes.Remove(type);
     }
 
-    private async Task UpdateExistingStructure(
-        RedbStructure structure, long typeId, string typeName,
-        bool isDictionary, bool isArray, long? keyTypeId, string? alias, bool isRequired, bool isLazy, CancellationToken cancellationToken = default)
+    /// <summary>
+    /// What one sync of a scheme may do under the version rule (<see cref="RedbSchemeAttribute.Version"/>): whether it
+    /// may delete structures and change their type or collection kind, and what it held back, for the warning.
+    /// </summary>
+    private sealed class SyncGate
     {
+        public bool Destructive { get; init; }
+        public List<string> Held { get; } = [];
+    }
+
+    /// <returns>False when the version rule held a change of type or collection kind back: the stored structure keeps
+    /// its shape, and the sync does not descend into it with the class's shape.</returns>
+    private async Task<bool> UpdateExistingStructure(
+        RedbStructure structure, long typeId, string typeName,
+        bool isDictionary, bool isArray, long? keyTypeId, string? alias, bool isRequired, bool isLazy, SyncGate? gate = null,
+        string? schemeName = null, CancellationToken cancellationToken = default)
+    {
+        var newCollectionKind = isDictionary ? RedbTypeIds.Dictionary : (isArray ? RedbTypeIds.Array : (long?)null);
+        if (gate is { Destructive: false } && ShapeDiffers(structure, typeId, isDictionary, isArray))
+        {
+            // The version rule: the type a newer build (or a class of the same version) left stays as it is.
+            gate.Held.Add($"'{structure.Name}' (structure {structure.Id}) keeps its stored type, the class declares {typeName}" +
+                          (structure.CollectionType != newCollectionKind ? " with another collection kind" : ""));
+            return false;
+        }
+
+        // A change of the collection kind (single value, array, dictionary) is never converted: the rows keep the shape
+        // of the old kind, and the new class would read them wrong (a single value as an empty array, an array as null,
+        // array positions as dictionary keys) until a save drops them. With values stored the sync stops here, before
+        // anything of this property is written; without values the kind just changes below. The pre-V4 byte[] layout is
+        // the one kind change that is converted (ConvertByteArrayStorageAsync).
+        if (structure.CollectionType != newCollectionKind && !IsLegacyByteArrayShape(structure, typeId, isArray)
+            && await Context.ExecuteScalarAsync<int>(Sql.Values_ExistsByStructure(), new object[] { structure.Id }, cancellationToken) == 1)
+        {
+            throw new RedbCollectionKindChangeException(schemeName ?? $"#{structure.IdScheme}", structure.Name, structure.Id,
+                KindName(structure.CollectionType), KindName(newCollectionKind));
+        }
+
         if (IsLegacyByteArrayShape(structure, typeId, isArray))
         {
             // V4 (Б1): the pre-V4 Array-of-Byte layout of a byte[] property. Assemble the bytes into
@@ -683,6 +781,7 @@ public abstract partial class SchemeSyncProviderBase : ISchemeSyncProvider, ISch
             await Context.ExecuteAsync(Sql.Schemes_SyncMetadataCache(), new object[] { structure.IdScheme }, cancellationToken);
             Cache.InvalidateScheme(structure.IdScheme);
         }
+        return true;
     }
 
     private async Task<RedbStructure> CreateNewStructure(
@@ -962,10 +1061,8 @@ public abstract partial class SchemeSyncProviderBase : ISchemeSyncProvider, ISch
         "byte[]" => typeof(byte[]),
         "char" => typeof(char),
         "TimeSpan" => typeof(TimeSpan),
-#if NET6_0_OR_GREATER
         "DateOnly" => typeof(DateOnly),
         "TimeOnly" => typeof(TimeOnly),
-#endif
         "RedbObjectRow" => typeof(RedbObject<>),
         "_RListItem" => null,
         "Enum" => typeof(Enum),
@@ -975,6 +1072,72 @@ public abstract partial class SchemeSyncProviderBase : ISchemeSyncProvider, ISch
     // ============================================================
     // === TYPE HELPERS (platform-agnostic) ===
     // ============================================================
+
+    /// <summary>
+    /// Whether a stored structure has another shape than the property the class declares for it: another REDB type or
+    /// another collection kind. The pre-V4 byte-array layout is not a difference (the sync converts it in any case).
+    /// The one comparison of the sync (which converts the shape, or holds it under the version rule) and of the save
+    /// (which refuses a class whose shape the sync held).
+    /// </summary>
+    private static string KindName(long? collectionType) => collectionType == RedbTypeIds.Array ? "array"
+        : collectionType == RedbTypeIds.Dictionary ? "dictionary" : "single value";
+
+    private static bool ShapeDiffers(IRedbStructure structure, long typeId, bool isDictionary, bool isArray)
+    {
+        var kind = isDictionary ? RedbTypeIds.Dictionary : (isArray ? RedbTypeIds.Array : (long?)null);
+        return !IsLegacyByteArrayShape(structure, typeId, isArray)
+               && (structure.IdType != typeId || structure.CollectionType != kind);
+    }
+
+    /// <summary>A property whose stored structure has another shape than the class declares (<see cref="ShapeDiffers"/>).</summary>
+    public sealed record ShapeMismatch(string Path, string ClassType, string StoredType);
+
+    /// <summary>
+    /// The properties of <paramref name="propsType"/> whose stored structure has another shape, by the walk of
+    /// <see cref="ClassStructureIds"/>: a type change the sync held under the version rule. Empty on the normal path.
+    /// The type of a property is resolved through the type cache; the stored type's name is read only for a mismatch.
+    /// </summary>
+    internal async Task<IReadOnlyList<ShapeMismatch>> ShapeMismatchesAsync(Type propsType, IReadOnlyCollection<IRedbStructure> structures)
+    {
+        var found = new List<ShapeMismatch>();
+        var byParent = structures.ToLookup(s => s.IdParent);
+        await WalkAsync(propsType, null, "", []);
+        return found;
+
+        async Task WalkAsync(Type type, long? parentId, string prefix, HashSet<Type> visited)
+        {
+            if (!visited.Add(type))
+                return;
+            var children = byParent[parentId].ToList();
+            foreach (var property in type.GetProperties(BindingFlags.Public | BindingFlags.Instance).Where(p => !ShouldIgnoreProperty(p)))
+            {
+                var structure = children.FirstOrDefault(s => s.Name == property.Name);
+                if (structure == null)
+                    continue;
+                var propertyType = property.PropertyType;
+                var isDictionary = IsDictionaryType(propertyType);
+                var isArray = IsArrayType(propertyType) && propertyType != typeof(byte[]);
+                var baseType = isDictionary ? GetDictionaryKeyValueTypes(propertyType).ValueType
+                    : isArray ? GetArrayElementType(propertyType) : propertyType;
+                var typeId = await GetTypeIdForTypeAsync(baseType);
+                var path = prefix + property.Name;
+                if (ShapeDiffers(structure, typeId, isDictionary, isArray))
+                {
+                    var storedName = await Context.ExecuteScalarAsync<string?>(
+                        $"SELECT _name FROM _types WHERE _id = {structure.IdType}", Array.Empty<object>()) ?? structure.IdType.ToString();
+                    var className = await MapCSharpTypeToRedbTypeAsync(Nullable.GetUnderlyingType(baseType) ?? baseType);
+                    found.Add(new ShapeMismatch(path,
+                        className + (isArray ? "[]" : isDictionary ? " (dictionary)" : ""),
+                        storedName + (structure.CollectionType == RedbTypeIds.Array ? "[]"
+                            : structure.CollectionType == RedbTypeIds.Dictionary ? " (dictionary)" : "")));
+                    continue;
+                }
+                if (IsBusinessClass(baseType))
+                    await WalkAsync(baseType, structure.Id, path + ".", visited);
+            }
+            visited.Remove(type);
+        }
+    }
 
     /// <summary>
     /// The structures of a scheme that a Props class knows: those matched by a property of the class, and below a

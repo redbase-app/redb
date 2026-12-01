@@ -116,6 +116,8 @@ CREATE TABLE [dbo].[_schemes](
     [_name_space] NVARCHAR(MAX) NULL,
     [_structure_hash] UNIQUEIDENTIFIER NULL,
     [_tags] NVARCHAR(450) NULL,      -- V4: free-form marker for future / custom extensions (sync never wipes it)
+    [_renamed_from] NVARCHAR(MAX) NULL, -- previous names, oldest first, as a JSON array (RedbRename / RedbScheme.RenamedFrom); NULL = never renamed
+    [_version] INT NULL,            -- version of the Props class last synchronised (RedbScheme.Version); NULL = 0; never lowered
     [_type] BIGINT NOT NULL DEFAULT -9223372036854775675, -- Class by default
     CONSTRAINT [PK__schemes] PRIMARY KEY CLUSTERED ([_id]),
     CONSTRAINT [IX__schemes] UNIQUE ([_name]),
@@ -227,6 +229,7 @@ CREATE TABLE [dbo].[_structures](
     [_unique_scope] BIGINT NULL,    -- S3: element-key scope of a collection key (NULL = default; 1 = Scheme elements; 2 = Collection elements)
     [_lazy] BIT NULL,  -- V4 (LAZY Л2): lazy reference marker (virtual)
     [_tags] NVARCHAR(450) NULL,     -- V4: free-form marker for future / custom extensions (sync never wipes it)
+    [_renamed_from] NVARCHAR(MAX) NULL, -- previous names, oldest first, as a JSON array (RedbRename / RedbScheme.RenamedFrom); NULL = never renamed
     [_default_value] VARBINARY(MAX) NULL,
     [_default_editor] NVARCHAR(MAX) NULL,
     CONSTRAINT [PK__structures] PRIMARY KEY CLUSTERED ([_id]),
@@ -479,7 +482,8 @@ CREATE INDEX [IX__values__structures] ON [dbo].[_values]([_id_structure])
 -- reference fields are a small fraction of rows, so the indexes stay nearly empty.
 CREATE INDEX [IX__values__ListItem_not_null] ON [dbo].[_values]([_ListItem]) WHERE [_ListItem] IS NOT NULL
 CREATE INDEX [IX__values__Object_not_null] ON [dbo].[_values]([_Object]) WHERE [_Object] IS NOT NULL
-CREATE INDEX [IX__values__array_parent_id] ON [dbo].[_values]([_array_parent_id])
+-- REMOVED (module 0.2.50): [IX__values__array_parent_id] ([_array_parent_id]), the leading column of
+-- IX__values__array_parent_index below, which serves its lookups, the key check and the cascade trigger.
 CREATE INDEX [IX__values__array_parent_index] ON [dbo].[_values]([_array_parent_id], [_array_index])
 CREATE INDEX [IX__values__array_key] ON [dbo].[_values]([_id_structure], [_array_index]) WHERE [_array_index] IS NOT NULL
 -- Index for nested Dictionary/Array field lookups via _array_parent_id (PRO PVT CTE)

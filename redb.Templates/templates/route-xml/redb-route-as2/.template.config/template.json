@@ -31,19 +31,6 @@
       "generator": "coalesce",
       "parameters": { "sourceVariableName": "context", "fallbackVariableName": "nameLower" },
       "replaces": "modulectx"
-    },
-    "framework": {
-      "type": "parameter",
-      "datatype": "choice",
-      "choices": [
-        { "choice": "net10.0", "description": ".NET 10" },
-        { "choice": "net9.0", "description": ".NET 9" },
-        { "choice": "net8.0", "description": ".NET 8" }
-      ],
-      "defaultValue": "net10.0",
-      "replaces": "net10.0",
-      "displayName": "Target framework",
-      "description": "The target framework of the module project."
     }
   },
   "sources": [

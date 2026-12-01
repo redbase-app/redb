@@ -72,12 +72,10 @@ namespace redb.Core.Serialization
                 new JsonStringEnumConverter(), // Enum as strings support
                 new FlexibleTimeSpanConverter(), // TimeSpan from its Ticks
                 new FlexibleNullableTimeSpanConverter(), // nullable TimeSpan support
-#if NET6_0_OR_GREATER
                 new FlexibleDateOnlyConverter(), // DateOnly from DateTime strings support
                 new FlexibleNullableDateOnlyConverter(), // nullable DateOnly support
                 new FlexibleTimeOnlyConverter(), // TimeOnly from its Ticks
                 new FlexibleNullableTimeOnlyConverter() // nullable TimeOnly support
-#endif
             }
         };
 
@@ -190,7 +188,6 @@ namespace redb.Core.Serialization
         }
     }
 
-#if NET6_0_OR_GREATER
     /// <summary>
     /// Flexible converter for DateOnly - supports DateTime strings
     /// </summary>
@@ -286,7 +283,6 @@ namespace redb.Core.Serialization
                 writer.WriteNullValue();
         }
     }
-#endif
 
     /// <summary>
     /// TimeSpan from the object JSON of the modules: its Ticks, as _values._Long stores it.

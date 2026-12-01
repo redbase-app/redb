@@ -46,9 +46,11 @@ public abstract class DecimalRoundTripTestsBase
     [Fact]
     public async Task Decimal_WithMoreDigitsThanADoubleHolds_KeepsWhatTheColumnHolds()
     {
-        // 17 significant digits: a numeric column keeps them; a REAL column holds the nearest double, and the read
-        // gives the shortest decimal of that double, the same on every runtime.
-        const decimal value = 12345678901234.567m;
+        // 17 significant digits: a numeric column keeps them; a REAL column holds the double the save converted the
+        // decimal to, and the read gives the shortest decimal of that double. The conversion is the runtime's: .NET 10
+        // gives 12345678901234.568, .NET 11 the nearest double, 12345678901234.566. Not a const: the compiler would
+        // fold (double)value with the conversion of the runtime it runs on (SDK 11 on .NET 11), not of the tests.
+        var value = decimal.Parse("12345678901234.567", System.Globalization.CultureInfo.InvariantCulture);
         var tag = "dec-" + Guid.NewGuid().ToString("N")[..8];
         var id = await Redb.SaveAsync(new RedbObject<SimpleProps> { name = tag, Props = new SimpleProps { Title = tag, Price = value } });
 

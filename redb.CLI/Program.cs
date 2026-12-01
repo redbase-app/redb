@@ -4,10 +4,7 @@ using System.Globalization;
 using System.Reflection;
 using System.Text.RegularExpressions;
 using Microsoft.Extensions.DependencyInjection;
-using redb.Core;
 using redb.Core.Attributes;
-using redb.Core.Extensions;
-using redb.SQLite.Extensions;
 using redb.Export.Flat;
 using redb.Export.Providers;
 using redb.Export.Services;
@@ -237,6 +234,42 @@ public static class Program
 
         rootCommand.Subcommands.Add(initCommand);
         rootCommand.Subcommands.Add(schemaCommand);
+
+        // Indexes command — compare the indexes of a database with those of the base schema, build the missing ones
+        var indexesCommand = new Command("indexes",
+            "Check the indexes of a database against the base schema of this build, or build the missing ones");
+        var indexesCheck = new Command("check",
+            "Report every base index that is missing, INVALID or defined otherwise (exit code 2 when there is one). " +
+            "Read only. The indexes of Pro modules are checked by the application (CheckBaseIndexesAsync).");
+        indexesCheck.Options.Add(connectionOption);
+        indexesCheck.Options.Add(providerOption);
+        var indexesRepair = new Command("repair",
+            "Build the missing base indexes, and again those left INVALID: PostgreSQL CONCURRENTLY, SQL Server ONLINE " +
+            "where the edition has it, SQLite plainly. An index defined otherwise is reported, never changed.");
+        indexesRepair.Options.Add(connectionOption);
+        indexesRepair.Options.Add(providerOption);
+        var indexNameOption = new Option<string[]>("--name", "-n")
+        {
+            Description = "Build only these indexes (repeatable). Default: every missing one.",
+            AllowMultipleArgumentsPerToken = true
+        };
+        var offlineOption = new Option<bool>("--offline")
+        {
+            Description = "SQL Server editions without ONLINE index operations: build anyway, which blocks writes to " +
+                          "the table while each index builds. Without it the statements are printed instead."
+        };
+        indexesRepair.Options.Add(indexNameOption);
+        indexesRepair.Options.Add(offlineOption);
+
+        indexesCheck.SetAction(async (parseResult, ct) =>
+            await IndexesAsync(parseResult.GetValue(providerOption)!, parseResult.GetValue(connectionOption)!,
+                repair: false, names: null, offline: false, ct));
+        indexesRepair.SetAction(async (parseResult, ct) =>
+            await IndexesAsync(parseResult.GetValue(providerOption)!, parseResult.GetValue(connectionOption)!,
+                repair: true, names: parseResult.GetValue(indexNameOption), offline: parseResult.GetValue(offlineOption), ct));
+        indexesCommand.Subcommands.Add(indexesCheck);
+        indexesCommand.Subcommands.Add(indexesRepair);
+        rootCommand.Subcommands.Add(indexesCommand);
 
         // Flat command — unfold redb objects into ordinary relational tables
         var flatCommand = new Command("flat",
@@ -558,139 +591,20 @@ public static class Program
     
     // === Schema Management Commands ===
     
-    private static string GetEmbeddedSql(string providerName)
-    {
-        var (assembly, resourceName) = providerName.ToLowerInvariant() switch
-        {
-            "postgres" or "postgresql" or "pgsql" =>
-                (typeof(redb.Postgres.RedbService).Assembly, "redb.Postgres.sql.redb_init.sql"),
-            "mssql" or "sqlserver" =>
-                (typeof(redb.MSSql.RedbService).Assembly, "redb.MSSql.sql.redb_init.sql"),
-            "sqlite" =>
-                (typeof(redb.SQLite.RedbService).Assembly, "redb.SQLite.sql.redbSqlite.sql"),
-            _ => throw new ArgumentException($"Unknown provider: {providerName}")
-        };
-        
-        using var stream = assembly.GetManifestResourceStream(resourceName)
-            ?? throw new InvalidOperationException(
-                $"Embedded resource '{resourceName}' not found in {assembly.GetName().Name}.");
-        
-        using var reader = new StreamReader(stream);
-        return reader.ReadToEnd();
-    }
-    
-    private static bool IsMssql(string providerName)
-        => providerName.ToLowerInvariant() is "mssql" or "sqlserver";
+    private static string GetEmbeddedSql(string providerName) => SchemaInitService.GetSchemaScript(providerName);
 
-    /// <summary>
-    /// Whether the database holds the redb schema (its core table <c>_schemes</c>), asked through the dialect's
-    /// table-exists statement. PostgreSQL binds it positionally, SQL Server by @p0 / @p1.
-    /// </summary>
-    internal static async Task<bool> RedbSchemaExistsAsync(IDataProvider provider, CancellationToken ct)
-    {
-        var (sql, table, schema) = provider.Name switch
-        {
-            "postgres" => (new redb.Postgres.Sql.PostgreSqlDialect().Maintenance_SelectTableExists(), "", ""),
-            "mssql" => (new redb.MSSql.Sql.MsSqlDialect().Maintenance_SelectTableExists(), "@p0", "@p1"),
-            _ => throw new ArgumentException($"No schema check for provider: {provider.Name}", nameof(provider))
-        };
-
-        await using var command = provider.Connection.CreateCommand();
-        command.CommandText = sql;
-        foreach (var (name, value) in new[] { (table, (object)"_schemes"), (schema, DBNull.Value) })
-        {
-            var parameter = command.CreateParameter();
-            parameter.ParameterName = name;
-            parameter.DbType = System.Data.DbType.String;
-            parameter.Value = value;
-            command.Parameters.Add(parameter);
-        }
-        return Convert.ToInt64(await command.ExecuteScalarAsync(ct)) > 0;
-    }
-
-    internal static async Task<int> InitSchemaAsync(
+    private static async Task<int> InitSchemaAsync(
         string connection, string provider, bool verbose, CancellationToken ct)
     {
         Console.WriteLine("REDB Schema Init");
         Console.WriteLine("=================");
         Console.WriteLine();
-        
-        await using var dataProvider = ProviderFactory.Create(provider);
-        
+
         try
         {
-            if (verbose)
-                Console.WriteLine($"Connecting to {provider}...");
-            
-            await dataProvider.OpenAsync(connection, ct);
-
-            // The scripts create a schema in an empty database. Run over an existing one, the SQL Server script drops
-            // every foreign key and the id sequence in batches of their own before its first CREATE TABLE fails, and
-            // the database is left without them: refused before anything runs.
-            if (dataProvider.Name is "postgres" or "mssql" && await RedbSchemaExistsAsync(dataProvider, ct))
-            {
-                throw new InvalidOperationException(
-                    "The database already holds the redb schema; `redb init` creates it in an empty database only and has " +
-                    $"changed nothing. Upgrade an existing schema with `redb schema --upgrade --provider {dataProvider.Name}` " +
-                    "or by starting the service; to start over, drop and create the database first.");
-            }
-
-            // SQLite goes through the service: the schema script, then the file stamp (PRAGMA user_version and the
-            // _schema_compat row) that the service and the export schema check read. The script alone left the file
-            // unstamped, and an import into it was refused as into an older file. An existing file is upgraded.
-            if (dataProvider.Name == "sqlite")
-            {
-                var services = new ServiceCollection();
-                services.AddRedb(options => options.UseSqlite(connection));
-                await using (var serviceProvider = services.BuildServiceProvider())
-                    await serviceProvider.GetRequiredService<IRedbService>().EnsureDatabaseAsync();
-
-                Console.ForegroundColor = ConsoleColor.Green;
-                Console.WriteLine("REDB schema created successfully.");
-                Console.ResetColor();
-                return 0;
-            }
-
-            if (verbose)
-                Console.WriteLine("Connected. Reading schema script...");
-
-            var sql = GetEmbeddedSql(provider);
-            
-            if (verbose)
-                Console.WriteLine($"Schema script: {sql.Length:N0} characters.");
-            
             Console.WriteLine("Executing schema script...");
-            
-            if (IsMssql(provider))
-            {
-                // MSSQL: split by GO batch separator
-                var batches = Regex.Split(sql, @"^\s*GO\s*$",
-                    RegexOptions.Multiline | RegexOptions.IgnoreCase);
-                
-                var executed = 0;
-                foreach (var batch in batches)
-                {
-                    var trimmed = batch.Trim();
-                    if (string.IsNullOrEmpty(trimmed)) continue;
-                    
-                    await using var cmd = dataProvider.Connection.CreateCommand();
-                    cmd.CommandText = trimmed;
-                    cmd.CommandTimeout = 300;
-                    await cmd.ExecuteNonQueryAsync(ct);
-                    executed++;
-                }
-                
-                if (verbose)
-                    Console.WriteLine($"Executed {executed} SQL batches.");
-            }
-            else
-            {
-                await using var cmd = dataProvider.Connection.CreateCommand();
-                cmd.CommandText = sql;
-                cmd.CommandTimeout = 300;
-                await cmd.ExecuteNonQueryAsync(ct);
-            }
-            
+            await SchemaInitService.InitializeAsync(provider, connection, verbose ? Console.WriteLine : null, ct);
+
             Console.ForegroundColor = ConsoleColor.Green;
             Console.WriteLine("REDB schema created successfully.");
             Console.ResetColor();
@@ -713,6 +627,69 @@ public static class Program
         return 0;
     }
     
+    /// <summary>
+    /// <c>redb indexes check|repair</c>: the base indexes of the database against those of this build. Exit code 0 when
+    /// nothing is left to report, 2 when an index is missing, INVALID or defined otherwise after the command, 1 on error.
+    /// </summary>
+    private static async Task<int> IndexesAsync(string provider, string connection, bool repair, string[]? names,
+        bool offline, CancellationToken ct)
+    {
+        var services = new ServiceCollection();
+        redb.Core.Extensions.RedbServiceCollectionExtensions.AddRedb(services, o =>
+        {
+            _ = provider.ToLowerInvariant() switch
+            {
+                "postgres" or "postgresql" or "pgsql" => redb.Postgres.Extensions.PostgresOptionsExtensions.UsePostgres(o, connection),
+                "mssql" or "sqlserver" => redb.MSSql.Extensions.MsSqlOptionsExtensions.UseMsSql(o, connection),
+                "sqlite" => redb.SQLite.Extensions.SqliteOptionsExtensions.UseSqlite(o, connection),
+                _ => throw new ArgumentException($"Unknown provider: {provider}")
+            };
+            o.Configure(c => c.CheckBaseIndexesOnStart = false);
+        });
+
+        try
+        {
+            await using var sp = services.BuildServiceProvider();
+            var service = sp
+                .GetRequiredService<redb.Core.IRedbService>();
+
+            if (repair)
+            {
+                var result = await service.RepairBaseIndexesAsync(names is { Length: > 0 } ? names : null, offline, ct);
+                foreach (var built in result.Built)
+                    Console.WriteLine($"built      {built}");
+                if (result.Reason != null)
+                {
+                    Console.WriteLine($"not built: {result.Reason}");
+                    foreach (var statement in result.Statements)
+                        Console.WriteLine($"  {statement};");
+                }
+                foreach (var finding in result.NotBuilt.Where(f => f.State == redb.Core.Models.RedbIndexState.Differs))
+                    Console.WriteLine($"left as is {finding}");
+            }
+
+            var report = await service.CheckBaseIndexesAsync(ct);
+            if (report.IsClean)
+            {
+                Console.WriteLine($"All {report.ExpectedCount} expected indexes are there as expected.");
+                return 0;
+            }
+            Console.WriteLine($"{report.Findings.Count} of {report.ExpectedCount} expected indexes are missing, INVALID or defined otherwise:");
+            foreach (var finding in report.Findings)
+                Console.WriteLine($"  {finding}");
+            if (!repair && report.Repairable.Any())
+                Console.WriteLine("'redb indexes repair' builds the missing and INVALID ones; one defined otherwise is left to you.");
+            return 2;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            Console.ForegroundColor = ConsoleColor.Red;
+            Console.WriteLine($"Error: {ex.Message}");
+            Console.ResetColor();
+            return 1;
+        }
+    }
+
     private static void ExportSchemaScript(string provider, string? outputPath, bool upgrade = false)
     {
         var sql = upgrade ? GetEmbeddedUpgradeSql(provider) : GetEmbeddedSql(provider);

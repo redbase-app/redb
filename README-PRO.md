@@ -131,7 +131,7 @@ distributed free of charge.
 | SQL Server | 2019+ | `redb.MSSql.Pro` |
 | SQLite | 3.44+ | `redb.SQLite.Pro` — pure C#, runs in Blazor WebAssembly & mobile (MAUI) |
 
-Target frameworks: .NET 8.0 (LTS), .NET 9.0, .NET 10.0.
+Target frameworks: .NET 10.0 (LTS), .NET 11.0.
 
 ## Documentation
 

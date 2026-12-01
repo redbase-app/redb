@@ -24,7 +24,7 @@
 -- psql goes on after an error unless told to stop: run the script with -v ON_ERROR_STOP=1.
 DO $$
 DECLARE
-    _own      constant text := '0.7.23.2';
+    _own      constant text := '0.7.33';
     _deployed text;
     _core     text;
     _compat   text;
@@ -58,7 +58,7 @@ $$;
 -- is the delivery to existing ones (SCHEMA_DELIVERY plan, V4). Every
 -- statement is a no-op once applied.
 
--- 0.7.23.1 (4.7.5): TimeOnly and TimeSpan are stored as Ticks in _Long (they were text, which compared wrong past a day and
+-- 0.7.29: TimeOnly and TimeSpan are stored as Ticks in _Long (they were text, which compared wrong past a day and
 -- below zero). The type rows and their copy in the metadata cache say Long from now on; values already stored as
 -- text are not converted (UPGRADING.md gives the statement for a database that wants them).
 UPDATE _types SET _db_type = 'Long'
@@ -66,9 +66,9 @@ UPDATE _types SET _db_type = 'Long'
 UPDATE _scheme_metadata_cache SET db_type = 'Long'
     WHERE _type_id IN (-9223372036854775685, -9223372036854775684) AND db_type <> 'Long';
 
--- 0.7.23.2 (4.7.x): the field-name trigger compares C# keywords as written, not in lower case. C# keywords are
--- case-sensitive, so Ref, Default or String are ordinary property names; they were refused at scheme sync ("is a C#
--- reserved word"). The same body as in redbPostgre.sql, which a new database gets; this puts it into an existing one.
+-- 0.7.31: the field-name trigger compares C# keywords as written, not in lower case. C# keywords are case-sensitive, so
+-- Ref, Default or String are ordinary property names; they were refused at scheme sync ("is a C# reserved word").
+-- The same body as in redbPostgre.sql, which a new database gets; this puts it into an existing one.
 CREATE OR REPLACE FUNCTION validate_structure_name()
 RETURNS TRIGGER AS $$
 DECLARE
@@ -119,7 +119,7 @@ BEGIN
         END IF;
         
         -- Check 6: C# reserved words, compared as written: C# keywords are case-sensitive, so Ref, Default or
-        -- String are ordinary property names and only ref, default, string are refused (0.7.23.2).
+        -- String are ordinary property names and only ref, default, string are refused (0.7.31).
         IF NEW._name = ANY(ARRAY[
             'abstract', 'as', 'bool', 'break', 'byte', 'case', 'catch', 'char', 'checked',
             'class', 'const', 'continue', 'decimal', 'default', 'delegate', 'do', 'double', 'else',
@@ -186,6 +186,15 @@ UPDATE _scheme_metadata_cache c SET _unique_scope = s._unique_scope, _tags = s._
     WHERE s._id = c._structure_id
       AND (c._unique_scope IS DISTINCT FROM s._unique_scope OR c._tags IS DISTINCT FROM s._tags);
 
+-- 0.7.27: the previous names of renamed structures and schemes ([RedbRename], RedbScheme.RenamedFrom), oldest
+-- first, as a JSON array; read by the sync to stop a class older than the rename.
+ALTER TABLE _structures ADD COLUMN IF NOT EXISTS _renamed_from text NULL;
+ALTER TABLE _schemes ADD COLUMN IF NOT EXISTS _renamed_from text NULL;
+
+-- 0.7.32: the version of the Props class the scheme was last synchronised with (RedbScheme.Version); the sync deletes a
+-- structure or changes its type only for a class of a higher version. NULL counts as 0.
+ALTER TABLE _schemes ADD COLUMN IF NOT EXISTS _version integer NULL;
+
 -- FK-column indexes of _values (perf, 2026-09-10): _Object/_ListItem carry foreign keys, and
 -- without a leading index every DELETE of a referenced object or list item seq-scans the whole
 -- table for the FK check. Partial form keeps them nearly empty.
@@ -210,6 +219,34 @@ DROP INDEX IF EXISTS "IX__permissions__roles";
 DROP INDEX IF EXISTS "IX__dependencies__schemes_1";
 DROP INDEX IF EXISTS "IX__users_roles__roles";
 DROP INDEX IF EXISTS "IX__structures__not_collection";
+
+-- 0.7.33: IX__values__array_parent_id (_array_parent_id) is the leading column of IX__values__array_parent_index
+-- (_array_parent_id, _array_index), which serves the same lookups and the ON DELETE CASCADE of FK__values__array_parent.
+-- It is dropped only where such a wider index exists: a database created by an old version may lack
+-- array_parent_index, and the cascade must keep an index. Drop by name only; the other index must be a valid,
+-- non-partial btree whose first column is _array_parent_id.
+DO $$
+DECLARE
+    _parent smallint;
+BEGIN
+    IF to_regclass('"IX__values__array_parent_id"') IS NULL THEN
+        RETURN;
+    END IF;
+    SELECT a.attnum INTO _parent FROM pg_attribute a
+     WHERE a.attrelid = '_values'::regclass AND a.attname = '_array_parent_id';
+    IF EXISTS (
+        SELECT 1 FROM pg_index i
+          JOIN pg_class c ON c.oid = i.indexrelid
+          JOIN pg_am m ON m.oid = c.relam
+         WHERE i.indrelid = '_values'::regclass
+           AND c.relname <> 'IX__values__array_parent_id'
+           AND m.amname = 'btree' AND i.indisvalid AND i.indpred IS NULL
+           AND i.indkey[0] = _parent)
+    THEN
+        DROP INDEX "IX__values__array_parent_id";
+    END IF;
+END
+$$;
 
 -- Stock value index retired (0.7.14, 2026-10-12). It and the covering index of the streams form
 -- (IX__values__structure_object_scalar, redb.Postgres.Pro/Sql/pvt_streams_indexes.sql) were two

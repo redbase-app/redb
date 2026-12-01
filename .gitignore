@@ -516,10 +516,11 @@ redb.Tsak/src/redb.Tsak.Worker/modules/
 # Edit the sources (sql/*.sql, sql/v2-pvt/*.sql), never these.
 # sql/deprecated/redb_init.sql is NOT generated and stays tracked.
 # ---------------------------------------------------------------------------
-redb.Postgres/sql/redb_init.sql
-redb.Postgres/sql/v2-pvt/pvt_bundle.sql
-redb.MSSql/sql/redb_init.sql
-redb.MSSql/sql/v2-pvt/pvt_bundle.sql
+# Any depth: redb.DB/src/<project> here, <project> at the top level of the public mirror (this file ships there).
+**/redb.Postgres/sql/redb_init.sql
+**/redb.Postgres/sql/v2-pvt/pvt_bundle.sql
+**/redb.MSSql/sql/redb_init.sql
+**/redb.MSSql/sql/v2-pvt/pvt_bundle.sql
 
 # Слова автора со стенда (копия сеансов, вне git по правилу канала)
 TGChatLmm/unconfirmed/bench-sessions-*/
@@ -531,6 +532,8 @@ TGChatLmm/unconfirmed/bench-sessions-*/
 *.db
 *.db-wal
 *.db-shm
+# The pattern above also matches the redb.DB module folder on a case-insensitive file system (Windows, macOS).
+!/redb.DB/
 
 # ---------------------------------------------------------------------------
 # Index audit of a live database: the task file names where to connect, and the

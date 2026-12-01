@@ -13,6 +13,8 @@ public class PostgresProAmbientTransactionTests : AmbientTransactionTestsBase
     protected override string CreateProbeTableSql =>
         "CREATE TABLE IF NOT EXISTS ambient_tx_rows (tag varchar(100) NOT NULL)";
 
+    protected override string SlowStatementSql => "SELECT 1 FROM pg_sleep(2)";
+
     protected override IRedbConnection CreateStandaloneConnection(IServiceProvider services, bool differentSessionSettings)
         => new NpgsqlRedbConnection(NpgsqlDataSourceFactory.Create(
             ConnString("Postgres"), stringCollation: null, lazyReferences: differentSessionSettings));

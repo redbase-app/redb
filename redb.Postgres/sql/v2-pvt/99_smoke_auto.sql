@@ -373,8 +373,8 @@ BEGIN
             IF v_sql !~* 'DISTINCT ON \(.*"Age".*\)' THEN
                 RAISE EXCEPTION 'expected DISTINCT ON ("Age") in SQL, got: %', v_sql;
             END IF;
-            IF v_sql !~* 'ORDER BY .*"Age" ASC, .*o\._id DESC' THEN
-                RAISE EXCEPTION 'expected DISTINCT-ON key auto-prepended ASC in ORDER BY, got: %', v_sql;
+            IF v_sql !~* 'ORDER BY .*"Age" ASC NULLS FIRST, .*o\._id DESC' THEN
+                RAISE EXCEPTION 'expected DISTINCT-ON key auto-prepended ASC NULLS FIRST in ORDER BY, got: %', v_sql;
             END IF;
             v_pass := v_pass + 1;
             RAISE NOTICE 'OK   [Employee / DISTINCT ON (Age) + order _id desc] rows=%', v_count;
@@ -396,8 +396,8 @@ BEGIN
             IF v_sql !~* 'DISTINCT ON \(UPPER\(.*"FirstName".*\)\)' THEN
                 RAISE EXCEPTION 'expected DISTINCT ON (UPPER("FirstName")) in SQL, got: %', v_sql;
             END IF;
-            IF v_sql !~* 'ORDER BY UPPER\(.*"FirstName".*\) ASC' THEN
-                RAISE EXCEPTION 'expected DISTINCT-ON $expr auto-prepended ASC in ORDER BY, got: %', v_sql;
+            IF v_sql !~* 'ORDER BY UPPER\(.*"FirstName".*\) ASC NULLS FIRST' THEN
+                RAISE EXCEPTION 'expected DISTINCT-ON $expr auto-prepended ASC NULLS FIRST in ORDER BY, got: %', v_sql;
             END IF;
             v_pass := v_pass + 1;
             RAISE NOTICE 'OK   [Employee / DISTINCT ON $expr UPPER(FirstName)] rows=%', v_count;

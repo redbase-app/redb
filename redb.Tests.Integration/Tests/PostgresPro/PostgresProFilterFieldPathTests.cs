@@ -7,4 +7,6 @@ namespace redb.Tests.Integration.Tests.PostgresPro;
 public class PostgresProFilterFieldPathTests : FilterFieldPathTestsBase
 {
     public PostgresProFilterFieldPathTests(PostgresProFixture fixture) : base(fixture.Redb) { }
+
+    protected override bool ReadsElementsByIndex => true;
 }

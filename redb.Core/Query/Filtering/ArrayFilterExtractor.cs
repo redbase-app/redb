@@ -18,12 +18,12 @@ public class ArrayFilterExtractor
     /// <summary>
     /// Extraction result containing both PVT filter and Array filter.
     /// </summary>
+    /// <param name="PvtFilter">Filter without ArrayContains for PVT WHERE clause</param>
+    /// <param name="ArrayFilter">ArrayContains tree for EXISTS subqueries</param>
+    /// <param name="ArrayFieldNames">Names of array fields found</param>
     public record ExtractionResult(
-        /// <summary>Filter without ArrayContains for PVT WHERE clause</summary>
         FilterExpression? PvtFilter,
-        /// <summary>ArrayContains tree for EXISTS subqueries</summary>
         ArrayFilterNode? ArrayFilter,
-        /// <summary>Names of array fields found</summary>
         HashSet<string> ArrayFieldNames
     );
     

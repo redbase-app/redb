@@ -95,7 +95,10 @@ public abstract class TypeMigrationSyncTestsBase : IAsyncLifetime
             $"SELECT CAST(COUNT(*) AS BIGINT) FROM _values WHERE _id_structure = {structureId} " +
             $"AND {columnName} IS NOT NULL");
 
-    /// <summary>Repoints a structure at another REDB type without touching its values.</summary>
+    /// <summary>
+    /// Repoints a structure at another REDB type without touching its values, as the earlier build left it: that build
+    /// had no scheme version, so the recorded version goes back to none and the class (Version = 1) is the newer one.
+    /// </summary>
     private async Task SetStructureTypeAsync(long structureId, string typeName)
     {
         var typeId = await TypeIdAsync(typeName);
@@ -103,6 +106,8 @@ public abstract class TypeMigrationSyncTestsBase : IAsyncLifetime
 
         await Redb.Context.ExecuteAsync(
             $"UPDATE _structures SET _id_type = {typeId!.Value} WHERE _id = {structureId}");
+        await Redb.Context.ExecuteAsync(
+            $"UPDATE _schemes SET _version = NULL WHERE _id = (SELECT _id_scheme FROM _structures WHERE _id = {structureId})");
         Redb.Cache.Clear();
     }
 

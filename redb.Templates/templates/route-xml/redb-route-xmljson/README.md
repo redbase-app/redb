@@ -22,6 +22,9 @@ The log shows, for an order of one item:
 The module is a package (`.tpkg`) that a Tsak worker loads from its `modules/` folder; there is no `Main`
 to run.
 
+The project targets net10.0, the framework of the Tsak worker that loads it:
+a module built for net11.0 does not load in that worker.
+
 ## When a class exists, use it
 
 This module is for documents without a class: a partner format you only pass on, a schema too large to map by hand,

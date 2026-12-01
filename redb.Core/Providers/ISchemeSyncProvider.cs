@@ -47,6 +47,16 @@ namespace redb.Core.Providers
         /// Scheme name and alias determined from RedbSchemeAttribute.
         /// </summary>
         Task<IRedbScheme> SyncSchemeAsync<TProps>(CancellationToken cancellationToken = default) where TProps : class;
+
+        /// <summary>
+        /// The structures of <typeparamref name="TProps"/>'s scheme that the class does not declare (fields it removed,
+        /// or a newer build added), with their stored values. The sync keeps them unless the class raised
+        /// <see cref="Attributes.RedbSchemeAttribute.Version"/>; this call deletes them on request, under the scheme lock,
+        /// values included. With <paramref name="dryRun"/> (the default) it only reports. Refused with
+        /// <see cref="Exceptions.RedbPropsClassOlderException"/> when the class's version is lower than the database's.
+        /// </summary>
+        Task<Models.RedbDropReport> DropUnknownStructuresAsync<TProps>(bool dryRun = true, CancellationToken cancellationToken = default)
+            where TProps : class;
         
         // ===== SCHEME SEARCH =====
         

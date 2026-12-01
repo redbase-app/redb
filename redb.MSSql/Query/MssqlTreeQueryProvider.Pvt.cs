@@ -62,7 +62,7 @@ public partial class MssqlTreeQueryProvider
             return await ExecutePvtHasDescendantToListAsync(context, hasDescendantFilter);
 
         if (!ShouldRoutePvtTree(context, out var route))
-            return await base.ExecuteTreeToListAsync<TProps>(context, cancellationToken);
+            throw UnresolvedTreeFilter();
 
         try
         {
@@ -104,7 +104,7 @@ public partial class MssqlTreeQueryProvider
         }
 
         if (!ShouldRoutePvtTree(context, out var route))
-            return await base.ExecuteTreeCountAsync<TProps>(context, cancellationToken);
+            throw UnresolvedTreeFilter();
 
         var inner = await BuildPvtTreeInnerSqlAsync(context, route, forCount: true);
         var sql = "SELECT CAST(COUNT(*) AS BIGINT) AS [Value] FROM (" + inner + ") t";
@@ -112,6 +112,26 @@ public partial class MssqlTreeQueryProvider
         // A count reads no order: the inner SQL is built without one (forCount), so nothing is sorted.
         long? count = await _context.ExecuteScalarAsync<long?>(sql, new object[] { filterParam }, cancellationToken);
         return checked((int)(count ?? 0));
+    }
+
+    /// <summary>
+    /// Is there at least one node: the inner statement of the count under EXISTS, which stops at the first node the
+    /// walk and the filter let through. It used to count every node. WhereHasAncestor / WhereHasDescendant resolve
+    /// into object ids first, as the count does, and answer by that count.
+    /// </summary>
+    protected override async Task<bool> ExecuteTreeAnyAsync<TProps>(TreeQueryContext<TProps> context, CancellationToken cancellationToken = default)
+    {
+        if (GetOptimizableHasAncestorFilter(context) != null || GetOptimizableHasDescendantFilter(context) != null)
+            return await ExecuteTreeCountAsync(context, cancellationToken) > 0;
+
+        if (!ShouldRoutePvtTree(context, out var route))
+            throw UnresolvedTreeFilter();
+
+        var inner = await BuildPvtTreeInnerSqlAsync(context, route, forCount: true);
+        var sql = _sql.Query_WrapPvtWithExists(inner)
+            ?? throw new InvalidOperationException("Query_WrapPvtWithExists returned null for a PVT-enabled dialect.");
+        object filterParam = string.IsNullOrEmpty(route.FilterJson) ? "{}" : route.FilterJson;
+        return ExistsResult(await _context.ExecuteScalarAsync<object>(sql, new object[] { filterParam }, cancellationToken));
     }
 
     /// <summary>

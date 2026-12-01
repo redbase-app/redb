@@ -5,21 +5,24 @@ using redb.Core;
 using redb.Core.Data;
 using redb.Core.Extensions;
 using redb.MSSql.Extensions;
+using redb.Tests.Integration.Fixtures;
 using redb.Tests.Integration.Tests.Base;
 
 namespace redb.Tests.Integration.Tests.MsSql;
 
 /// <summary>
-/// Owns database <c>redb_upgrade</c> and login <c>redb_noddl</c> on the test server. See the
+/// Owns database <c>redb_upgrade_&lt;run&gt;</c> and login <c>redb_noddl_&lt;run&gt;</c> on the test server. See the
 /// PostgreSQL twin for why it is not in a collection.
 /// </summary>
 public class MsSqlSchemaUpgradeTests : SchemaUpgradeTestsBase
 {
+    public MsSqlSchemaUpgradeTests(SchemaUpgradeCleanup cleanup) : base(cleanup) { }
+
     // Virtual so the Pro subclass owns its own database and login: both classes damage the
     // schema on purpose and must not share it.
-    protected virtual string DatabaseName => "redb_upgrade";
-    protected virtual string FreshDatabaseName => "redb_upgrade_fresh";
-    protected virtual string RestrictedLogin => "redb_noddl";
+    protected virtual string DatabaseName => $"redb_upgrade_{RunSuffix}";
+    protected virtual string FreshDatabaseName => $"redb_upgrade_fresh_{RunSuffix}";
+    protected virtual string RestrictedLogin => $"redb_noddl_{RunSuffix}";
     private const string RestrictedPassword = "NoDdl!12345";
 
     private static readonly string AdminBase =
@@ -81,6 +84,18 @@ public class MsSqlSchemaUpgradeTests : SchemaUpgradeTestsBase
 
         if (await ScalarAdminAsync<object>(DatabaseName, $"SELECT 1 FROM sys.database_principals WHERE name = '{RestrictedLogin}'") is null)
             await ExecAdminAsync(DatabaseName, $"CREATE USER [{RestrictedLogin}] FOR LOGIN [{RestrictedLogin}]");
+    }
+
+    protected override async Task DropOwnedServerObjectsAsync()
+    {
+        SqlConnection.ClearAllPools();
+        foreach (var database in new[] { DatabaseName, FreshDatabaseName, ContainedDatabaseName })
+            await ExecAdminAsync("master",
+                $"IF DB_ID(N'{database}') IS NOT NULL BEGIN " +
+                $"ALTER DATABASE [{database}] SET SINGLE_USER WITH ROLLBACK IMMEDIATE; " +
+                $"DROP DATABASE [{database}]; END");
+        await ExecAdminAsync("master",
+            $"IF EXISTS (SELECT 1 FROM sys.server_principals WHERE name = N'{RestrictedLogin}') DROP LOGIN [{RestrictedLogin}]");
     }
 
     protected override async Task GrantRestrictedAsync()
@@ -170,68 +185,90 @@ public class MsSqlSchemaUpgradeTests : SchemaUpgradeTestsBase
         }
     }
 
-    /// <summary>The foreign keys, the identity sequence, the triggers, the routines and the core rows, as one string.</summary>
-    private Task<string?> SchemaFingerprintAsync(string database) => ScalarAdminAsync<string>(database, """
-        SELECT CONCAT(
-            (SELECT COUNT(*) FROM sys.foreign_keys), '|',
-            (SELECT CONVERT(nvarchar(40), current_value) FROM sys.sequences WHERE name = N'global_identity'), '|',
-            (SELECT COUNT(*) FROM sys.triggers), '|',
-            (SELECT COUNT(*) FROM sys.objects WHERE type IN ('P', 'FN', 'IF', 'TF')), '|',
-            (SELECT COUNT(*) FROM dbo._objects), '|', (SELECT COUNT(*) FROM dbo._values), '|',
-            (SELECT COUNT(*) FROM dbo._schemes), '|', (SELECT COUNT(*) FROM dbo._users))
-        """);
+    protected override async Task<string> ReadSchemaFingerprintAsync()
+        => (await ScalarAdminAsync<string>(DatabaseName, """
+            SELECT CONCAT(
+                (SELECT COUNT(*) FROM sys.foreign_keys), '|',
+                (SELECT CONVERT(nvarchar(40), current_value) FROM sys.sequences WHERE name = N'global_identity'), '|',
+                (SELECT COUNT(*) FROM sys.triggers), '|',
+                (SELECT COUNT(*) FROM sys.objects WHERE type IN ('P', 'FN', 'IF', 'TF')), '|',
+                (SELECT COUNT(*) FROM dbo._objects), '|', (SELECT COUNT(*) FROM dbo._values), '|',
+                (SELECT COUNT(*) FROM dbo._schemes), '|', (SELECT COUNT(*) FROM dbo._users))
+            """))!;
 
     /// <summary>
-    /// The creation script run again on a deployed database stops at its guard and changes nothing, run the way the
-    /// service and `redb init` run it and the way sqlcmd or SSMS run it (every batch on one session, an error does not
-    /// stop the next). It used to drop every foreign key and the identity sequence before its first CREATE TABLE failed.
-    /// A first run on an empty database is unchanged.
+    /// sqlcmd and SSMS: every batch on one session, an error does not stop the next batch. Only the NOEXEC the guard
+    /// sets keeps the batches after it from running.
     /// </summary>
-    [Fact]
-    public async Task CreationScript_RunAgainOnADeployedDatabase_StopsAtTheGuard_AndAFirstRunCreatesTheSchema()
+    protected override async Task<List<string>> RunScriptByHandAsync(string script)
     {
-        const string guard = "already holds the redb schema";
-        await using var sp = Build(OwnerConnectionString, autoApply: false, cacheDomain: $"recreate-{Guid.NewGuid():N}");
-        var script = sp.GetRequiredService<IRedbService>().GetSchemaScript();
-        var before = await SchemaFingerprintAsync(DatabaseName);
-
-        var act = async () => await ApplyScriptAsOwnerAsync(sp.GetRequiredService<IRedbContext>(), script);
-        (await act.Should().ThrowAsync<Exception>()).Which.Message.Should().Contain(guard);
-        SqlConnection.ClearAllPools();
-        (await SchemaFingerprintAsync(DatabaseName)).Should().Be(before, "the script used to drop the foreign keys and the sequence first");
-
         var errors = new List<string>();
         var cs = new SqlConnectionStringBuilder(AdminBase) { InitialCatalog = DatabaseName, Pooling = false }.ConnectionString;
-        await using (var conn = new SqlConnection(cs))
+        await using var conn = new SqlConnection(cs);
+        await conn.OpenAsync();
+        foreach (var batch in System.Text.RegularExpressions.Regex.Split(script, @"^\s*GO\s*$",
+                     System.Text.RegularExpressions.RegexOptions.Multiline | System.Text.RegularExpressions.RegexOptions.IgnoreCase))
         {
-            await conn.OpenAsync();
-            foreach (var batch in System.Text.RegularExpressions.Regex.Split(script, @"^\s*GO\s*$",
-                         System.Text.RegularExpressions.RegexOptions.Multiline | System.Text.RegularExpressions.RegexOptions.IgnoreCase))
-            {
-                if (batch.Trim().Length == 0) continue;
-                await using var cmd = conn.CreateCommand();
-                cmd.CommandText = batch.Trim();
-                cmd.CommandTimeout = 300;
-                try { await cmd.ExecuteNonQueryAsync(); }
-                catch (SqlException ex) { errors.Add(ex.Message); }
-            }
+            var trimmed = batch.Trim();
+            if (trimmed.Length == 0) continue;
+            await using var cmd = conn.CreateCommand();
+            cmd.CommandText = trimmed;
+            cmd.CommandTimeout = 300;
+            try { await cmd.ExecuteNonQueryAsync(); }
+            catch (SqlException ex) { errors.Add(ex.Message); }
         }
-        errors.Should().Contain(e => e.Contains(guard));
-        (await SchemaFingerprintAsync(DatabaseName)).Should().Be(before, "NOEXEC keeps the batches after the guard from running");
-
-        // A first run on an empty database still creates the whole schema.
-        await RecreateFreshDatabaseAsync();
-        await using (var fresh = Build(FreshDatabaseConnectionString, autoApply: true, cacheDomain: $"fresh-{Guid.NewGuid():N}"))
-            await fresh.GetRequiredService<IRedbService>().EnsureDatabaseAsync();
-        (await ScalarAdminAsync<int>(FreshDatabaseName, "SELECT COUNT(*) FROM sys.foreign_keys")).Should().Be(30);
-        (await ScalarAdminAsync<int>(FreshDatabaseName, "SELECT COUNT(*) FROM sys.sequences WHERE name = N'global_identity'")).Should().Be(1);
-        (await ScalarAdminAsync<int>(FreshDatabaseName, "SELECT COUNT(*) FROM sys.tables WHERE schema_id = SCHEMA_ID(N'dbo')"))
-            .Should().Be(16, "the tables of the schema");
-        (await ScalarAdminAsync<string>(FreshDatabaseName, "SELECT dbo.pvt_module_version()"))
-            .Should().Be(await ReadDeployedModuleVersionAsync(), "the module version is the one this build deploys, unchanged by the guard");
+        return errors;
     }
 
-    protected virtual string ContainedDatabaseName => "redb_upgrade_contained";
+    [Fact]
+    public async Task FreshDatabase_Saves_KeepTheForeignKeysTrusted()
+    {
+        // The bulk copy of new objects and values checks the foreign keys (CheckConstraints). Without the hint SQL
+        // Server skipped them and marked every foreign key of the table untrusted after the first save.
+        await RecreateFreshDatabaseAsync();
+        await using var sp = Build(FreshDatabaseConnectionString, autoApply: true, cacheDomain: $"trusted-fk-{Guid.NewGuid():N}");
+        var redb = sp.GetRequiredService<IRedbService>();
+        await redb.InitializeAsync(ensureCreated: true);
+        await redb.SyncSchemeAsync<redb.Tests.Integration.Models.LazyNodeProps>();
+
+        var root = new redb.Core.Models.Entities.TreeRedbObject<redb.Tests.Integration.Models.LazyNodeProps>
+            { name = "fk-root", Props = new redb.Tests.Integration.Models.LazyNodeProps { Label = "root" } };
+        root.id = await redb.SaveAsync(root);
+        await redb.CreateChildAsync(new redb.Core.Models.Entities.TreeRedbObject<redb.Tests.Integration.Models.LazyNodeProps>
+        {
+            name = "fk-child",
+            Props = new redb.Tests.Integration.Models.LazyNodeProps
+            {
+                Label = "child", Next = new redb.Core.Models.Entities.RedbObject<redb.Tests.Integration.Models.LazyNodeProps> { id = root.id }
+            }
+        }, root);
+
+        var keys = Convert.ToInt32(await ScalarAdminAsync<object>(FreshDatabaseName,
+            "SELECT COUNT(*) FROM sys.foreign_keys WHERE OBJECT_NAME(parent_object_id) IN ('_objects', '_values')"));
+        var untrusted = Convert.ToInt32(await ScalarAdminAsync<object>(FreshDatabaseName,
+            "SELECT COUNT(*) FROM sys.foreign_keys WHERE OBJECT_NAME(parent_object_id) IN ('_objects', '_values') AND is_not_trusted = 1"));
+        keys.Should().BeGreaterThan(0);
+        untrusted.Should().Be(0, "a save checks the keys, so the server keeps trusting them");
+    }
+
+    [Fact]
+    public async Task ModuleUpgrade_DisablesTheNodePermissionTrigger_AsOnPostgres()
+    {
+        // A database of a version before 0.2.41: the trigger enabled, the module behind. The start applies the module,
+        // which disables the trigger as the PostgreSQL schema has it: the bulk copy fires triggers from 0.2.41 on.
+        await ExecAdminAsync(DatabaseName, "ALTER TABLE [dbo].[_objects] ENABLE TRIGGER [tr_auto_create_node_permissions]");
+        await SetDeployedModuleVersionAsync("0.2.40");
+
+        await using (var sp = Build(OwnerConnectionString, autoApply: true, cacheDomain: $"trigger-upgrade-{Guid.NewGuid():N}"))
+            await sp.GetRequiredService<IRedbService>().InitializeAsync(ensureCreated: true);
+
+        (await ReadDeployedModuleVersionAsync()).Should().NotBe("0.2.40");
+        var disabled = Convert.ToInt32(await ScalarAdminAsync<object>(DatabaseName,
+            "SELECT OBJECTPROPERTY(OBJECT_ID(N'dbo.tr_auto_create_node_permissions'), 'ExecIsTriggerDisabled')"));
+        disabled.Should().Be(1);
+    }
+
+    protected virtual string ContainedDatabaseName => $"redb_upgrade_contained_{RunSuffix}";
     private const string ContainedUser = "redb_contained";
     private const string ContainedPassword = "Contained!12345";
 
@@ -335,40 +372,4 @@ public class MsSqlSchemaUpgradeTests : SchemaUpgradeTestsBase
             "SELECT 1 FROM sys.indexes WHERE object_id = OBJECT_ID(N'dbo._objects') AND name = N'IX__objects__value_string'"))
             .Should().NotBeNull("and the index the other providers always had exists now");
     }
-
-    protected override async Task<string> ReadSchemaFingerprintAsync()
-        => (await ScalarAdminAsync<string>(DatabaseName, """
-            SELECT CONCAT(
-                (SELECT COUNT(*) FROM sys.foreign_keys), '|',
-                (SELECT CONVERT(nvarchar(40), current_value) FROM sys.sequences WHERE name = N'global_identity'), '|',
-                (SELECT COUNT(*) FROM sys.triggers), '|',
-                (SELECT COUNT(*) FROM sys.objects WHERE type IN ('P', 'FN', 'IF', 'TF')), '|',
-                (SELECT COUNT(*) FROM dbo._objects), '|', (SELECT COUNT(*) FROM dbo._values), '|',
-                (SELECT COUNT(*) FROM dbo._schemes), '|', (SELECT COUNT(*) FROM dbo._users))
-            """))!;
-
-    /// <summary>
-    /// sqlcmd and SSMS: every batch on one session, an error does not stop the next batch. Only the NOEXEC the guard
-    /// sets keeps the batches after it from running.
-    /// </summary>
-    protected override async Task<List<string>> RunScriptByHandAsync(string script)
-    {
-        var errors = new List<string>();
-        var cs = new SqlConnectionStringBuilder(AdminBase) { InitialCatalog = DatabaseName, Pooling = false }.ConnectionString;
-        await using var conn = new SqlConnection(cs);
-        await conn.OpenAsync();
-        foreach (var batch in System.Text.RegularExpressions.Regex.Split(script, @"^\s*GO\s*$",
-                     System.Text.RegularExpressions.RegexOptions.Multiline | System.Text.RegularExpressions.RegexOptions.IgnoreCase))
-        {
-            var trimmed = batch.Trim();
-            if (trimmed.Length == 0) continue;
-            await using var cmd = conn.CreateCommand();
-            cmd.CommandText = trimmed;
-            cmd.CommandTimeout = 300;
-            try { await cmd.ExecuteNonQueryAsync(); }
-            catch (SqlException ex) { errors.Add(ex.Message); }
-        }
-        return errors;
-    }
-
 }

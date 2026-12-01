@@ -18,7 +18,7 @@ Core library for **RedBase (REDB)** — Entity Database for .NET.
 
 ## Platforms
 
-Runs on any .NET 8/9/10 target, including **Blazor WebAssembly** and **mobile** (with the SQLite Pro
+Runs on any .NET 10 or .NET 11 target, including **Blazor WebAssembly** and **mobile** (with the SQLite Pro
 provider). Object and scheme hashing goes through `RedbMd5`, which uses the platform MD5 provider where
 one exists and a managed RFC 1321 implementation where none does — browser-wasm ships no MD5 provider.
 The two are bit-for-bit identical, so hashes written by a browser and by a server are interchangeable.

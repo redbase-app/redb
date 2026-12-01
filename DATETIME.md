@@ -66,7 +66,7 @@ obj.Props.When = DateTime.UtcNow;            // reading, already UTC, no ambigui
 every tier and on every provider. A row written on a machine running `ru-RU` reads identically on one
 running `en-US`. There is no setting, and the host's `CultureInfo` cannot influence a stored value.
 
-The only thing to be aware of: `TimeOnly` and `TimeSpan` values written **before 4.7.5** are text in `_values._String`
+The only thing to be aware of: `TimeOnly` and `TimeSpan` values written **before 4.8.0** are text in `_values._String`
 and are not read any more (a field reads as its default, a nullable one as `null`). [UPGRADING.md](UPGRADING.md) gives
 the statement that turns them into `Ticks`.
 
@@ -109,7 +109,7 @@ Everything you would expect works server-side, on all providers, for `DateTime`,
 Two writings of the same instant select the same rows, so `10:30+03:00` and `07:30Z` are one cutoff.
 
 `TimeOnly` and `TimeSpan` compare, sort, group and take `Min`/`Max` chronologically: they are stored as their `Ticks`
-in `_values._Long`, so 10 days sort above 2 days and a negative duration below zero. Before 4.7.5 they were text and
+in `_values._Long`, so 10 days sort above 2 days and a negative duration below zero. Before 4.8.0 they were text and
 ordered comparison was wrong past a day and below zero; [UPGRADING.md](UPGRADING.md) says what to do with values stored
 then.
 

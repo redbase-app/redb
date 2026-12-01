@@ -135,24 +135,45 @@ namespace redb.Core.Utils
             if (obj is System.Collections.IEnumerable rootSeq && obj is not string)
                 return new Guid(RedbMd5.ComputeHash(Encoding.UTF8.GetBytes(FormatEnumerableCanon(rootSeq))));
 
-            var properties = obj.GetType()
-                .GetProperties(BindingFlags.Public | BindingFlags.Instance)
-                .Where(p => !ShouldIgnoreForHash(p))  // Filter technical properties
-                .ToArray();
+            var properties = HashedProperties(obj.GetType());
 
             // If no properties - no data for hashing
-            if (!properties.Any())
+            if (properties.Length == 0)
                 return null;
 
-            var ordered = properties
-                .OrderBy(p => p.Name, StringComparer.Ordinal)
-                .Select(p => SafeGetValue(p, obj));
+            var ordered = properties.Select(p => SafeGetValue(p, obj));
 
             var payload = string.Join("|", ordered);
             var bytes = Encoding.UTF8.GetBytes(payload);
             var hash = RedbMd5.ComputeHash(bytes);
             return new Guid(hash);
         }
+
+        /// <summary>The hashed properties of a type, in canon order; computed once per type.</summary>
+        private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Type, PropertyInfo[]> HashedPropertiesByType = new();
+
+        /// <summary>
+        /// The properties a type contributes to the hash, in canon order: by <see cref="HashSortKey"/>, then by the
+        /// property name, both ordinal. A weak table, so a type of an unloadable module does not stay alive through it.
+        /// </summary>
+        private static PropertyInfo[] HashedProperties(Type type)
+            => HashedPropertiesByType.GetValue(type, static t => t
+                .GetProperties(BindingFlags.Public | BindingFlags.Instance)
+                .Where(p => !ShouldIgnoreForHash(p))  // Filter technical properties
+                .OrderBy(HashSortKey, StringComparer.Ordinal)
+                .ThenBy(p => p.Name, StringComparer.Ordinal)
+                .ToArray());
+
+        /// <summary>
+        /// The name a property sorts by in the hash canon: the name of its first <see cref="RedbRenameAttribute"/>
+        /// (the first name of the property), the property name when it has none. A rename keeps the property where it
+        /// sorted before, so the hashes stored before the rename stay valid after it; this is why the attribute stays
+        /// on the property for good. A property without the attribute sorts by its name, exactly as before the
+        /// attribute existed. The attributes are read in declaration order; the scheme sync checks the first one
+        /// against the history the database keeps in <c>_structures._renamed_from</c>.
+        /// </summary>
+        internal static string HashSortKey(PropertyInfo property)
+            => property.GetCustomAttributes<RedbRenameAttribute>(false).FirstOrDefault()?.OldName ?? property.Name;
 
         /// <summary>
         /// Checks if property should be ignored during hash calculation.

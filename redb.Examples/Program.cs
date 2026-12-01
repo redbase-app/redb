@@ -206,7 +206,7 @@ class Program
     {
         var resultsServices = new ServiceCollection();
         resultsServices.AddLogging(b => b.SetMinimumLevel(LogLevel.Warning));
-        resultsServices.AddRedbPro(options => options.WithLicense("").UseSqlite(ResultsConnection));
+        resultsServices.AddRedbPro(options => options.UseSqlite(ResultsConnection));
         await using var resultsProvider = resultsServices.BuildServiceProvider();
         await using var resultsScope = resultsProvider.CreateAsyncScope();
         var resultsDb = resultsScope.ServiceProvider.GetRequiredService<IRedbService>();
@@ -297,7 +297,7 @@ class Program
     /// the redb database below, so both sides run under the same settings.
     /// </summary>
     private const string FlatEfConnection =
-        "Host=localhost;Port=5432;Username=postgres;Password=1;Database=redb_examples_flat_ef;Pooling=true;Timeout=600;Command Timeout=600;Include Error Detail=true;Options=-c jit=off";
+        "Host=127.0.0.1;Port=5432;Username=postgres;Password=YOUR_PASSWORD;Database=redb_examples_flat_ef;Pooling=true;Timeout=600;Command Timeout=600;Include Error Detail=true;Options=-c jit=off";
 
     /// <summary>Product version of the assembly that defines <paramref name="type"/>, without the commit suffix.</summary>
     private static string VersionOf(Type type) =>
@@ -333,9 +333,7 @@ class Program
         SqliteDataSource.CacheSizeBytes = 64L * 1024 * 1024;
 
         // Pro is free: no license key is required. An empty string means no key.
-        var TestLicense=@"";
         services.AddRedbPro(options => options
-            .WithLicense(TestLicense)
             .Configure(c =>
             {
                 c.PropsSaveStrategy = PropsSaveStrategy.ChangeTracking; // Pro run. FREE tier: DeleteInsert (ChangeTracking is a Pro feature).
@@ -351,8 +349,8 @@ class Program
             // `redb`: the integration-test fixtures wipe their database CLEAN on start, and a
             // seeded 8M-row _values under the cascade trigger turns that wipe into hours
             // (2026-09-10: a seeded database was lost to exactly this).
-            //.UsePostgres("Host=127.0.0.1;Port=5432;Username=postgres;Password=1;Database=redb_examples;Pooling=true;Timeout=600;Command Timeout=600;Include Error Detail=true;Options=-c jit=off")
-            //.UseMsSql("Server=127.0.0.1,1433;Database=redb_examples;User Id=sa;Password=1;TrustServerCertificate=true;Command Timeout=600;")  // 127.0.0.1 (not localhost): localhost->::1 hits docker [::]:1433 and hangs ~63s
+            //.UsePostgres("Host=127.0.0.1;Port=5432;Username=postgres;Password=YOUR_PASSWORD;Database=redb_examples;Pooling=true;Timeout=600;Command Timeout=600;Include Error Detail=true;Options=-c jit=off")
+            //.UseMsSql("Server=127.0.0.1,1433;Database=redb_examples;User Id=sa;Password=YOUR_PASSWORD;TrustServerCertificate=true;Command Timeout=600;")  // 127.0.0.1 (not localhost): localhost->::1 hits docker [::]:1433 and hangs ~63s
             .UseSqlite(@"Data Source=redb_examples.db")
             );
     }
@@ -369,7 +367,10 @@ class Program
                    : ".so";
         for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir != null; dir = dir.Parent)
         {
+            // Public mirror layout first (redb.SQLite at the top level), then the development repository layout (redb.DB/src).
             var candidate = Path.Combine(dir.FullName, "redb.SQLite", "native", "build", "redbsqlite" + suffix);
+            if (!File.Exists(candidate))
+                candidate = Path.Combine(dir.FullName, "redb.DB", "src", "redb.SQLite", "native", "build", "redbsqlite" + suffix);
             if (File.Exists(candidate))
                 return candidate;
         }
@@ -628,7 +629,7 @@ class Program
             pr?.Time is > 0 && pr.Status?.StartsWith("OK", StringComparison.Ordinal) == true;
 
         // A platform takes part when it has a time for at least half of the examples the best covered
-        // platform has. One that ran a few examples only (a seed on another edition) would otherwise leave
+        // platform has. One that ran a few examples only (a single seed run) would otherwise leave
         // no example common to all; it is named below the charts instead.
         var timedExamples = results.SelectMany(r => r.Props?.Results ?? Enumerable.Empty<KeyValuePair<string, PlatformResult>>())
             .Where(p => Timed(p.Value))

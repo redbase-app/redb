@@ -1,3 +1,4 @@
+#pragma warning disable CS0618 // implements or uses the deprecated object permissions and roles (RedbDeprecation)
 using System;
 using System.Text.Json;
 using Microsoft.Extensions.Configuration;

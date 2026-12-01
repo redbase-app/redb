@@ -91,7 +91,7 @@ public static class SqliteOptionsExtensions
         services.AddScoped<IUserProvider, SqliteUserProvider>();
         services.AddScoped<IPermissionProvider, SqlitePermissionProvider>();
         services.AddScoped<IRedbObjectSerializer, SystemTextJsonRedbSerializer>();
-        services.AddScoped<Core.Configuration.IUserConfigurationService, Configuration.UserConfigurationService>();
+        services.AddScoped<Core.Configuration.IUserConfigurationService, Core.Configuration.UserConfigurationService>();
         
         // Query providers
         services.AddScoped<ILazyPropsLoader, LazyPropsLoader>();

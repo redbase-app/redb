@@ -484,13 +484,25 @@ public interface ISqlDialect
     /// UPDATE scheme structure hash. Params: $1=hash, $2=schemeId
     /// </summary>
     string Schemes_UpdateHash();
+
+    /// <summary>
+    /// UPDATE the version of the Props class the scheme was synchronised with (<c>_schemes._version</c>), never lower
+    /// than the stored one. Params: $1=version, $2=schemeId
+    /// </summary>
+    string Schemes_UpdateVersion();
     
     /// <summary>
-    /// Update scheme name by ID.
-    /// Used for migration from short name to full name (with namespace).
-    /// Params: $1=newName, $2=schemeId
+    /// Rename a scheme in place: the name and the list of its previous names. Used for every scheme rename of the sync
+    /// (short name or FullName to the explicit name, <c>RedbScheme.RenamedFrom</c>).
+    /// Params: $1=new name, $2=renamed_from (JSON array text), $3=schemeId
     /// </summary>
-    string Schemes_UpdateName();
+    string Schemes_Rename();
+
+    /// <summary>
+    /// SELECT the schemes that were renamed: _id, _name, _renamed_from where _renamed_from is set. Read only when the
+    /// sync is about to create a scheme, to stop a class older than a rename. No params.
+    /// </summary>
+    string Schemes_SelectRenamed();
     
     /// <summary>
     /// SELECT scheme hash by ID. Params: $1=schemeId
@@ -644,6 +656,12 @@ public interface ISqlDialect
     /// <summary>UPDATE the free-form _tags marker of a structure. Params: $1=tags, $2=id</summary>
     string Structures_UpdateTags();
 
+    /// <summary>
+    /// Rename a structure in place ([RedbRename]): the name and the list of its previous names.
+    /// Params: $1=new name, $2=renamed_from (JSON array text), $3=id
+    /// </summary>
+    string Structures_Rename();
+
     /// <summary>UPDATE the free-form _tags marker of a scheme. Params: $1=tags, $2=id</summary>
     string Schemes_UpdateTags();
 
@@ -678,6 +696,13 @@ public interface ISqlDialect
 
     /// <summary>UPDATE every row of a structure to _unique = NULL. Params: $1=structureId</summary>
     string Values_ClearUniqueByStructure();
+
+    /// <summary>
+    /// 1 when the structure has any value row, else 0: the sync refuses a change of the collection kind of a structure that
+    /// holds values. Params: $1=structureId (SQL Server: @p0).
+    /// </summary>
+    string Values_ExistsByStructure()
+        => "SELECT CASE WHEN EXISTS (SELECT 1 FROM _values WHERE _id_structure = $1) THEN 1 ELSE 0 END";
 
     /// <summary>
     /// SELECT _id_object of the root scalar row holding a key. Params: $1=structureId, $2=unique (Guid).
@@ -776,13 +801,6 @@ public interface ISqlDialect
     // ============================================================
     
     /// <summary>
-    /// Get object as JSON. Params: $1=objectId, $2=depth
-    /// PostgreSQL: SELECT get_object_json($1, $2)
-    /// MSSQL: Must implement as stored procedure or CTE query
-    /// </summary>
-    string Tree_GetObjectJson();
-    
-    /// <summary>
     /// SELECT children with JSON by parent and scheme. Params: $1=parentId, $2=schemeId
     /// Returns: json_data column
     /// </summary>
@@ -793,14 +811,6 @@ public interface ISqlDialect
     /// Returns: ObjectId, SchemeId, JsonData columns
     /// </summary>
     string Tree_SelectPolymorphicChildren();
-
-    /// <summary>
-    /// SELECT direct child object ids only (no JSON materialization). Params: $1=parentId.
-    /// Returns a single _id column. Used for lightweight subtree id collection where the heavier
-    /// <see cref="Tree_SelectPolymorphicChildren"/> (which calls get_object_json) is unnecessary —
-    /// and unavailable on tiers without that function (e.g. SQLite Pro).
-    /// </summary>
-    string Tree_SelectChildrenIds();
 
     /// <summary>
     /// SELECT scheme and JSON for object. Params: $1=objectId
@@ -826,11 +836,6 @@ public interface ISqlDialect
     /// Check if object exists. Params: $1=objectId
     /// </summary>
     string Tree_ObjectExists();
-    
-    /// <summary>
-    /// SELECT parent_id by object ID. Params: $1=objectId
-    /// </summary>
-    string Tree_SelectParentId();
     
     /// <summary>
     /// UPDATE object parent (move). Params: $1=newParentId, $2=dateModify, $3=whoChangeId, $4=objectId
@@ -1188,6 +1193,14 @@ public interface ISqlDialect
     /// </summary>
     string Maintenance_SelectIndexStatsNoSize();
 
+    /// <summary>
+    /// The index check (CheckBaseIndexesAsync): every index of the tables of the redb schema, cheaply, one row each with
+    /// the columns <c>Name</c>, <c>Table</c>, <c>IsUnique</c>, <c>KeyColumnsCsv</c> (key columns in index order),
+    /// <c>IncludedColumnsCsv</c> and <c>IsValid</c> (false only for a PostgreSQL index left INVALID). No sizes and no
+    /// counters: it runs at every start. Null where the provider does not check its indexes.
+    /// </summary>
+    string? Schema_SelectIndexShapes() => null;
+
     // ============================================================
     // === VALIDATION SQL ===
     // ============================================================
@@ -1253,105 +1266,9 @@ public interface ISqlDialect
     // ============================================================
     
     /// <summary>
-    /// Name of the search function for objects with facets (eager loading).
-    /// PostgreSQL: "search_objects_with_facets"
-    /// </summary>
-    string Query_SearchObjectsFunction();
-    
-    /// <summary>
-    /// Name of the search function for objects base fields only (lazy loading).
-    /// PostgreSQL: "search_objects_with_facets_base"
-    /// </summary>
-    string Query_SearchObjectsBaseFunction();
-    
-    /// <summary>
-    /// Name of the search function with projection by paths.
-    /// PostgreSQL: "search_objects_with_projection_by_paths"
-    /// </summary>
-    string Query_SearchObjectsProjectionByPathsFunction();
-    
-    /// <summary>
-    /// Name of the search function with projection by IDs.
-    /// PostgreSQL: "search_objects_with_projection_by_ids"
-    /// </summary>
-    string Query_SearchObjectsProjectionByIdsFunction();
-    
-    /// <summary>
-    /// Name of the tree search function (eager loading).
-    /// PostgreSQL: "search_tree_objects_with_facets"
-    /// </summary>
-    string Query_SearchTreeObjectsFunction();
-    
-    /// <summary>
-    /// Name of the tree search function base fields only (lazy loading).
-    /// PostgreSQL: "search_tree_objects_with_facets_base"
-    /// </summary>
-    string Query_SearchTreeObjectsBaseFunction();
-    
-    /// <summary>
-    /// SQL template for COUNT query. Params: functionName
-    /// PostgreSQL: "SELECT ({0}($1, $2::jsonb, NULL, NULL, NULL, $3))->>'total_count'"
-    /// </summary>
-    string Query_CountTemplate();
-    
-    /// <summary>
-    /// SQL template for search query result. Params: functionName
-    /// PostgreSQL: "SELECT {0}($1, $2::jsonb, $3, $4, $5::jsonb, $6) as result"
-    /// </summary>
-    string Query_SearchTemplate();
-    
-    /// <summary>
-    /// SQL template for search query with distinct. Params: functionName
-    /// PostgreSQL: "SELECT {0}($1, $2::jsonb, $3, $4, $5::jsonb, $6, $7) as result"
-    /// </summary>
-    string Query_SearchWithDistinctTemplate();
-    
-    /// <summary>
-    /// SQL template for full search query with distinct and facets. Params: functionName
-    /// PostgreSQL: "SELECT {0}($1, $2::jsonb, $3, $4, $5::jsonb, $6, $7, $8) as result"
-    /// </summary>
-    string Query_SearchFullTemplate();
-    
-    /// <summary>
-    /// JSON cast expression for the database.
-    /// PostgreSQL: "::jsonb", MSSQL: ""
-    /// </summary>
-    string Query_JsonCast();
-    
-    /// <summary>
-    /// Text array cast. PostgreSQL: "::text[]"
-    /// </summary>
-    string Query_TextArrayCast();
-    
-    /// <summary>
-    /// Bigint array cast. PostgreSQL: "::bigint[]"
-    /// </summary>
-    string Query_BigintArrayCast();
-    
-    /// <summary>
-    /// SQL for projection by paths query.
-    /// </summary>
-    string Query_ProjectionByPathsTemplate();
-    
-    /// <summary>
-    /// SQL for projection by structure IDs query.
-    /// </summary>
-    string Query_ProjectionByIdsTemplate(string structureIdsArray);
-    
-    /// <summary>
     /// SQL for checking user permission on object.
     /// </summary>
     string Query_CheckPermissionSql();
-    
-    /// <summary>
-    /// SQL for aggregate batch preview.
-    /// </summary>
-    string Query_AggregateBatchPreviewSql();
-    
-    /// <summary>
-    /// SQL for aggregate field.
-    /// </summary>
-    string Query_AggregateFieldSql();
     
     /// <summary>
     /// SQL for SQL preview function.
@@ -1359,72 +1276,17 @@ public interface ISqlDialect
     string Query_SqlPreviewTemplate();
     
     /// <summary>
-    /// SQL for aggregate batch function.
-    /// </summary>
-    string Query_AggregateBatchSql();
-    
-    /// <summary>
-    /// SQL for simple search objects (used in distinct).
-    /// </summary>
-    string Query_SearchObjectsSimpleSql();
-    
-    /// <summary>
-    /// SQL for grouped aggregation.
-    /// </summary>
-    string Query_AggregateGroupedSql();
-    
-    /// <summary>
-    /// SQL for window query.
-    /// </summary>
-    string Query_WindowSql();
-    
-    /// <summary>
-    /// SQL for tree count query (normal search).
-    /// </summary>
-    string Query_TreeCountNormalSql(string functionName);
-    
-    /// <summary>
-    /// SQL for tree search query (normal search).
-    /// </summary>
-    string Query_TreeSearchNormalSql(string functionName);
-    
-    /// <summary>
-    /// SQL for tree search with multiple parent IDs.
-    /// PostgreSQL: SELECT result->>'objects' FROM func($1,$2,...) as result
-    /// MSSQL: EXEC func @p0, @p1, ...
-    /// </summary>
-    string Query_TreeSearchWithParentIdsSql(string functionName);
-    
-    /// <summary>
-    /// SQL for HasAncestor tree search - extracts IDs from JSON result.
-    /// PostgreSQL: WITH ... SELECT jsonb_array_elements(...)
-    /// MSSQL: WITH ... CROSS APPLY OPENJSON(...)
-    /// </summary>
-    string Query_HasAncestorTreeSql(string functionName);
-    
-    /// <summary>
-    /// SQL for HasAncestor normal search - extracts IDs from JSON result.
-    /// </summary>
-    string Query_HasAncestorNormalSql(string functionName);
-    
-    /// <summary>
-    /// SQL for HasDescendant search - extracts IDs from JSON result.
-    /// </summary>
-    string Query_HasDescendantSql(string functionName);
-    
-    /// <summary>
     /// SQL for getting parent IDs from descendant IDs using recursive CTE.
     /// PostgreSQL: WITH RECURSIVE ancestors AS (...)
     /// MSSQL: WITH ancestors AS (...)
     /// </summary>
     string Query_GetParentIdsFromDescendantsSql(string idsString, int depthLimit);
-    
+
     /// <summary>
-    /// SQL for tree COUNT with parent_ids array.
-    /// PostgreSQL: SELECT (result->>'total_count')::int FROM func(...) as result
-    /// MSSQL: temp table + JSON_VALUE
+    /// SQL for the ids of the descendants of the given objects, down to <paramref name="depthLimit"/> levels below them
+    /// (1 = their children); the objects themselves are not among them. WhereHasAncestor uses it with its maxDepth.
     /// </summary>
-    string Query_TreeCountWithParentIdsSql(string functionName);
+    string Query_GetDescendantIdsFromAncestorsSql(string idsString, int depthLimit);
     
     /// <summary>
     /// SQL for loading objects by IDs as JSON.
@@ -1448,13 +1310,6 @@ public interface ISqlDialect
     /// MSSQL: "dbo.get_search_sql_preview"
     /// </summary>
     string Query_SqlPreviewFunction();
-    
-    /// <summary>
-    /// SQL preview function name for tree search.
-    /// PostgreSQL: "get_search_tree_sql_preview"
-    /// MSSQL: "dbo.get_search_tree_sql_preview"
-    /// </summary>
-    string Query_TreeSqlPreviewFunction();
     
     /// <summary>
     /// SQL preview function name for tree base (lazy loading) search.
@@ -1513,13 +1368,6 @@ public interface ISqlDialect
     /// supported.
     /// </summary>
     string? Query_WrapPvtWithObjectRows(string innerSql);
-
-    /// <summary>
-    /// Wraps the inner _id-list SQL with the system materializer to produce a result-set of object JSON. Returns null
-    /// when v2-pvt is not supported. No longer called by redb: the list read goes through
-    /// <see cref="Query_WrapPvtWithObjectRows"/>. Kept in 4.7.x so code that calls it keeps working.
-    /// </summary>
-    string? Query_WrapPvtWithObjectJson(string innerSql, int maxDepth);
     
     /// <summary>
     /// Wraps the inner _id-list SQL with COUNT(*).
@@ -1532,7 +1380,14 @@ public interface ISqlDialect
     /// Returns null when v2-pvt is not supported.
     /// </summary>
     string? Query_WrapPvtWithExists(string innerSql);
-    
+
+    /// <summary>
+    /// Wraps the inner _id-list SQL so that it returns the ids alone, one column, in no particular order: a query delete
+    /// reads them before it deletes them through <see cref="ObjectStorage_DeleteByIds"/>.
+    /// Returns null when v2-pvt is not supported.
+    /// </summary>
+    string? Query_WrapPvtWithIds(string innerSql);
+
     /// <summary>
     /// Bare SQL function name returning the deployed v2-pvt module
     /// semver string (e.g. "0.1.0"). Used by RedbServiceBase.InitializeAsync
@@ -1556,11 +1411,11 @@ public interface ISqlDialect
 
     /// <summary>
     /// Bare SQL function name returning what a deployed module still serves: '&lt;oldest package module version&gt;|&lt;redb
-    /// package version that first shipped it&gt;', e.g. '0.7.23.1|4.7.5'. A package whose module is older than the deployed
+    /// package version that first shipped it&gt;', e.g. '0.7.24|4.8.0'. A package whose module is older than the deployed
     /// one leaves the module in place and starts when its own version is not below the first part; otherwise it stops
     /// with <see cref="Exceptions.RedbSchemaNewerException"/>. Returns null when the dialect has no such function.
     /// </summary>
-    string? Query_PvtModuleCompatFunction() => null;
+    string? Query_PvtModuleCompatFunction();
 
     // ------------------------------------------------------------
     // Native PVT projection orchestrator (pvt_build_projection_sql).

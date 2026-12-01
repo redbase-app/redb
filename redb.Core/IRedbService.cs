@@ -41,6 +41,7 @@ namespace redb.Core
         /// <summary>
         /// Provider for role management.
         /// </summary>
+        [Obsolete(RedbDeprecation.PermissionsAndRoles)]
         IRoleProvider RoleProvider { get; }
         
         /// <summary>
@@ -56,6 +57,27 @@ namespace redb.Core
         /// <c>using (redb.BeginAccess()) { ... }</c>.
         /// </summary>
         IDisposable BeginAccess();
+
+        /// <summary>
+        /// The block form of the query planner option
+        /// (<see cref="Models.Configuration.RedbServiceConfiguration.EnablePvtPrefilter"/>): the option turns the query
+        /// planner on or off for the whole service, this method for the returned block only.
+        /// <c>using (redb.WithQueryPlanner(false)) { ... }</c> reads the queries inside it with the query planner off, in
+        /// the aggregate pivot form; <c>true</c> turns the query planner on, and it chooses the streams form where it can.
+        /// Pro only; on Free, which has no
+        /// planner, the block changes nothing.
+        /// <para>
+        /// Scope rules (an <see cref="System.Threading.AsyncLocal{T}"/>, as <see cref="BeginAccess"/>):
+        /// the block holds for the flow that opened it, the awaits inside it included, and for every task started inside
+        /// it (parallel queries of one block all see it); concurrent requests keep the configuration. What counts is
+        /// where a query runs, not where it was built: an <c>IRedbQueryable</c> composed inside a block and enumerated
+        /// after it runs with the value in effect at the enumeration, while a call such as <c>ToListAsync()</c> made inside
+        /// the block keeps the block's value even if it is awaited after it. Blocks nest; disposing one restores the value
+        /// before it. Open the block in the method that runs the queries: a value set inside an async method does not flow
+        /// back to its caller.
+        /// </para>
+        /// </summary>
+        IDisposable WithQueryPlanner(bool enabled) => redb.Core.Query.QueryPlannerScope.Unchanged;
 
         /// <summary>
         /// Loads the linked objects of <paramref name="items"/> in one query on this service's connection, publishes them
@@ -130,12 +152,6 @@ namespace redb.Core
         /// <param name="assemblies">Assemblies to scan. If not specified - all loaded assemblies are scanned</param>
         Task InitializeAsync(params Assembly[] assemblies);
 
-        // === DATABASE METADATA ===
-        
-        /// <summary>
-        /// Database version.
-        /// </summary>
-
         // === DATABASE SCHEMA MANAGEMENT ===
         
         /// <summary>
@@ -176,6 +192,27 @@ namespace redb.Core
         /// </summary>
         Task<IReadOnlyList<Models.RedbSchemaProblem>> CheckSchemaAsync(CancellationToken cancellationToken = default)
             => Task.FromResult(SchemaProblems);
+
+        /// <summary>
+        /// Compares the indexes of the database with those a fresh database of this build has: the base schema, and with
+        /// Pro the indexes of the modules in use. Reports every expected index that is missing, INVALID (PostgreSQL, an
+        /// interrupted concurrent build) or defined otherwise, with what it serves. Read only; indexes the database has
+        /// beyond these are not reported. Also run at start-up (<c>CheckBaseIndexesOnStart</c>), which logs one Warning.
+        /// </summary>
+        Task<Models.RedbIndexReport> CheckBaseIndexesAsync(CancellationToken cancellationToken = default)
+            => throw new NotSupportedException("This service does not check its indexes.");
+
+        /// <summary>
+        /// Builds the expected indexes the check finds missing or INVALID (an INVALID one is dropped first); an index
+        /// defined otherwise is reported and never touched. <paramref name="names"/> limits it to those indexes.
+        /// PostgreSQL builds with CREATE INDEX CONCURRENTLY, so reads and writes go on; SQL Server with ONLINE = ON on
+        /// the editions that have it, and on the others builds nothing unless <paramref name="allowOffline"/> is set,
+        /// returning the statements instead (an offline build blocks writes to the table while it runs); SQLite builds
+        /// plainly. Runs under the schema lock. An explicit act: start-up never builds a missing base index.
+        /// </summary>
+        Task<Models.RedbIndexRepairResult> RepairBaseIndexesAsync(IReadOnlyCollection<string>? names = null,
+            bool allowOffline = false, CancellationToken cancellationToken = default)
+            => throw new NotSupportedException("This service does not repair its indexes.");
 
         /// <summary>
         /// Initialize REDB system at application startup, optionally creating the database schema first.

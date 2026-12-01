@@ -512,7 +512,12 @@ public class RedbProjectedQueryable<TProps, TResult> : IRedbProjectedQueryable<T
         // LOG: Projection information
 
         // Extract text paths and structure_ids from projection if not yet extracted
-        if (_projectedFieldPaths == null && _provider != null && _schemeId > 0)
+        if (_projectedStructureIds == null && _fieldExtractor.ReadsNoPropsField(_projection))
+        {
+            // Base fields only: no value row is read, so the scheme is not needed either.
+            _projectedStructureIds = [];
+        }
+        else if (_projectedFieldPaths == null && _provider != null && _schemeId > 0)
         {
             // Extract text paths for SQL projection function (search_objects_with_projection_by_paths)
             _projectedFieldPaths = _fieldExtractor.ExtractFieldPathStrings(_projection);

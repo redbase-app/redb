@@ -78,9 +78,7 @@ public class MsSqlParallelImportFinishTests : ParallelImportFinishTestsBase, IAs
             FROM sys.indexes i JOIN sys.tables t ON t.object_id = i.object_id
             WHERE i.name IS NOT NULL ORDER BY 1
             """,
-            // On the 4.7 line the service's bulk save leaves the keys of _objects and _values untrusted, and the import's
-            // WITH CHECK makes them trusted: an improvement, not a change to hide. NOCHECK left behind shows as disabled.
-            "SELECT 'fk ' + name + ' disabled=' + CAST(is_disabled AS varchar(1)) FROM sys.foreign_keys ORDER BY 1",
+            "SELECT 'fk ' + name + ' disabled=' + CAST(is_disabled AS varchar(1)) + ' untrusted=' + CAST(is_not_trusted AS varchar(1)) FROM sys.foreign_keys ORDER BY 1",
             "SELECT 'trigger ' + name + ' disabled=' + CAST(is_disabled AS varchar(1)) FROM sys.triggers ORDER BY 1",
         })
         {

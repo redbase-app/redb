@@ -220,6 +220,15 @@ public class SqlRedbConnection : IRedbConnection
         for (int i = 0; i < parameters.Length; i++)
         {
             var param = parameters[i];
+            if (param is SqlParameter typed)
+            {
+                // Declared by the caller (type and size), so the statement's parameter list - and with it its cached
+                // plan - does not change with the values. A copy: a parameter belongs to one command only.
+                var copy = (SqlParameter)((ICloneable)typed).Clone();
+                copy.ParameterName = $"@p{i}";
+                cmd.Parameters.Add(copy);
+                continue;
+            }
             var sqlParam = new SqlParameter($"@p{i}", param ?? DBNull.Value);
             
             if (param == null)
@@ -276,12 +285,6 @@ public class SqlRedbConnection : IRedbConnection
         return result;
     }
 
-    // === QUERY METHODS ===
-    
-    /// <summary>
-    /// Execute SQL query and map results to list of objects.
-    /// Uses JsonPropertyName attribute for snake_case to PascalCase mapping.
-    /// </summary>
     // ===== cancellation normalization (s3.1) =====
 
     /// <summary>
@@ -373,7 +376,7 @@ public class SqlRedbConnection : IRedbConnection
     /// returns one, to <typeparamref name="T2"/>. For statements whose results belong together and should cost one round
     /// trip (a list page and the structure hash of its scheme).
     /// </summary>
-    public Task<(List<T1> First, List<T2> Second)> QueryResultSetsAsync<T1, T2>(
+    internal Task<(List<T1> First, List<T2> Second)> QueryResultSetsAsync<T1, T2>(
         string sql, object[] parameters, CancellationToken cancellationToken)
         where T1 : new() where T2 : new()
         // One command, one span, as the context gives every query (RedbContextBase).

@@ -18,13 +18,20 @@
       "datatype": "choice",
       "choices": [
         { "choice": "net10.0", "description": ".NET 10" },
-        { "choice": "net9.0", "description": ".NET 9" },
-        { "choice": "net8.0", "description": ".NET 8" }
+        { "choice": "net11.0", "description": ".NET 11" }
       ],
       "defaultValue": "net10.0",
-      "replaces": "net10.0",
       "displayName": "Target framework",
-      "description": "The target framework of every project."
+      "description": "The target framework of the web server. The module and its contracts load into the Tsak worker and stay on net10.0, the worker's runtime."
+    },
+    "webTargetFramework": {
+      "type": "generated",
+      "generator": "regex",
+      "parameters": {
+        "source": "framework",
+        "steps": [ { "regex": "^(.*)$", "replacement": "<WebTargetFramework>$1</WebTargetFramework>" } ]
+      },
+      "replaces": "<WebTargetFramework>net10.0</WebTargetFramework>"
     },
     "dotnetImage": {
       "type": "generated",

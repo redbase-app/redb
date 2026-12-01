@@ -3,6 +3,421 @@
 What to check and change when moving to a new version. Each section lists the changes that need action;
 [CHANGELOG.md](CHANGELOG.md) has the full list of what changed.
 
+## 4.8.0
+
+### Scheme versions: removing a field or changing a type needs RedbScheme.Version
+
+The sync no longer deletes a field or converts a type because the class says so; the class must also say it is newer
+than the database, with `[RedbScheme(Version = n)]`. The database records the version each scheme was last
+synchronised with (`_schemes._version`, added by the module step: PostgreSQL module 0.7.32, SQL Server 0.2.49, SQLite
+file schema 16).
+
+What changes for a class without `Version` (version 0) once the database is upgraded:
+
+- A property removed from the class: its structure and its values stay in the database; the sync logs a warning and
+  the class does not read them. Before, the sync deleted them (with `DefaultStrictDeleteExtra = true`, the default).
+- A property whose type (or collection kind) changed: the stored values are not converted, the structure keeps its
+  type, the sync logs a warning, the property is read through the stored type's converter, and every save of objects
+  of that scheme is refused with `RedbPropertyTypeHeldException` (scheme, class, property, both types) until the
+  version is raised. A missed raise on a type change stops saves of that scheme; it does not lose data. Before, the
+  sync converted the values.
+- Adding a property works as before.
+
+What to do:
+
+- For a release that removes properties or changes types, raise `Version` on the Props class (`Version = 1`, then 2, and
+  so on). A class of a higher version than the database's deletes and converts as before, and records its version.
+- A change of the collection kind of a property (a single value, an array or a dictionary) is not converted at any
+  version. With values stored, the sync of that scheme stops with `RedbCollectionKindChangeException` (scheme, property,
+  stored and declared kind) and the scheme keeps its version; before, the kind flipped over the stored rows, which the
+  new class read wrong (a single value as an empty array, an array as null) until a save dropped them. Give the new
+  shape a new property name, or move the values by hand before the upgrade. A property with no stored values changes
+  its kind as before.
+  A change inside a nested class counts for every scheme that uses that class.
+- To delete the fields a class no longer declares without a new version, call
+  `DropUnknownStructuresAsync<TProps>()`: it lists them with their value counts (`dryRun` is the default); with
+  `dryRun: false` it deletes them, values included.
+- On a development machine, `DefaultDestructiveSyncAtEqualVersion = true` (set in the Development profile) keeps the old
+  behaviour for a class of the same version, so a type changed without a version is still converted: without it the
+  class would read and write the wrong column. A host on the Production profile, or on no profile, gets the guard.
+
+Rolling upgrades. A node on an older build (a lower `Version`) next to one that raised the version changes no structure
+at its start and is refused with `RedbPropsClassOlderException` when it saves objects of that scheme, so it cannot take
+the new build's fields away or write the old types over the new ones. Upgrade the old nodes, or send the writes of
+those schemes to the new ones, until the rollout ends. A new property alone needs no version: the old build keeps it
+and its saves keep its values.
+
+The version rule needs 4.8.0 on every node: a 4.7.x node ignores `_version` and deletes and migrates as before. For a
+rolling upgrade from 4.7.x, upgrade every node together, or let the DBA apply the 4.8.0 module once
+(`GetUpgradeScript()` / `redb schema --upgrade`) and start all nodes with `AutoApplyDatabaseUpgrades = false`, so a
+4.7.x node stops at its start instead of changing the database (README, "Upgrading a cluster").
+
+Custom dialects: `ISqlDialect` has the new member `Schemes_UpdateVersion()`
+(`UPDATE _schemes SET _version = $1 WHERE _id = $2 AND COALESCE(_version, 0) < $1`), and the scheme selects read
+`_version`; `ObjectStorage_SelectExistingCreateDates()` may return the scheme's `_structure_hash` as `SchemeHash`, which
+lets a save notice a scheme changed by another node (without it the save trusts its cache).
+
+### AddNewObjectsAsync: a nested new object is no longer put under its referrer
+
+A new object that is saved because another object refers to it (a `RedbObject<T>` field, a list, an array or a
+dictionary of them) keeps the `ParentId` it carries, `null` when none was set. `SaveAsync` always did this.
+`AddNewObjectsAsync` put every such object under the first object it was given, so with one root the nested object
+became a child of that root in the tree (`GetChildrenAsync`, tree queries, `DeleteSubtreeAsync`), and with several roots
+the objects nested under the second and later roots went under the first. A reference is not a place in the tree.
+
+Action: if you want a nested object to be a child of its referrer in the tree, set its `ParentId` yourself when the
+parent already has an id, or move it under the referrer after the insert with `MoveObjectAsync`. Rows already stored
+keep their parent.
+
+### PostgreSQL (Free): objects without a value sort first ascending
+
+On PostgreSQL with the free provider (`redb.Postgres`), a sort by a field that some objects have no value for put
+those objects last when ascending and first when descending. They now come first when ascending and last when
+descending, as on redb Pro, on SQL Server and SQLite, and as LINQ orders null. This holds for `OrderBy`, `ThenBy`, their
+`Descending` forms, pages (`Skip`/`Take`), tree queries, windows and `DistinctBy` after a sort.
+
+- A page sorted by such a field now starts, ascending, with the objects without a value. If a screen expects them at the
+  end, sort descending, or filter them out with `Where(p => p.Field != null)`.
+- Nothing to run by hand: the SQL module goes to `0.7.28` at the next start (or with
+  `redb schema --upgrade --provider postgres` where the schema is deployed by a DBA).
+
+### Properties renamed in place: RedbRename
+
+A property renamed in the Props class used to reach the database as a new property: the sync added the new name and,
+under the strict sync (`DefaultStrictDeleteExtra = true`, the default), deleted the old one together with its values.
+Mark the renamed property with its previous name and the stored property is renamed instead; its id and values stay:
+
+```csharp
+public class OrderProps
+{
+    [RedbRename("Title")]
+    public string Heading { get; set; } = "";
+}
+```
+
+Repeat the attribute for a chain (`[RedbRename("Title")]` and `[RedbRename("Heading")]` on `Caption`), so that a
+database which missed a version is renamed too. A property of a nested class is renamed the same way. When the database
+holds both the new name and a previous one, the start stops with `RedbRenameConflictException` and changes nothing:
+move the values to one of them and delete the other by hand.
+
+Schema. The previous names are kept in a new column, `_structures._renamed_from` (and `_schemes._renamed_from`), a JSON
+array of names, oldest first. The start adds it: the module goes to `0.7.27` on PostgreSQL and `0.2.46` on SQL Server,
+and a SQLite file to schema version 14. Older packages ignore the column. A database deployed by the DBA gets it from the
+upgrade script (`GetUpgradeScript()`, `redb schema --upgrade`).
+
+Rolling deployments. A node that still runs the class with the old name stops at its sync with
+`RedbRenameConflictException` instead of adding the old name again and deleting the renamed property. That protects
+nodes on this package only: a node of an older package does not read the column and, under the strict sync, deletes the
+renamed property with its values. Upgrade every node to this package before the class with the rename goes out, or run
+the rollout with `DefaultStrictDeleteExtra = false`.
+
+The attribute stays for good. Its first name orders the property in the object hash (`_objects._hash`, the content
+hashes of nested classes and the unique keys built on them), so the hashes stored before the rename stay valid after it
+and no stored hash has to be recomputed. A class without the attribute hashes exactly as before. Keep the chain in
+order, the first name first: a start whose class lost the attribute, or declares another first name than the history in
+`_renamed_from`, stops with `RedbRenameConflictException`. The one case this check cannot see is a database created
+directly with the renamed class: it has no history yet.
+
+A freed name may be taken again by a new property once the rename is applied: `[RedbRename("Title")]` on `Heading` next
+to a new `Title` is allowed. While the database still stores `Title` and not `Heading`, such a class is refused at
+start (`InvalidOperationException`), since the stored `Title` could belong to either property: roll out the rename
+first, the new property in a later version.
+
+Schemes. `[RedbScheme(Name = "orders", RenamedFrom = ["order"])]` renames a stored scheme the same way, oldest name
+first; it also takes a previous FullName, for a class without an explicit name that was renamed or moved to another
+namespace. Before, such a change created a new scheme and left every object under the old one. Both names stored stops
+the start with `RedbRenameConflictException`. Every scheme rename now records the name it came from in
+`_schemes._renamed_from`, the FullName-to-explicit-name rename included; a node whose class still names a scheme that
+was renamed away, and that has no class of the scheme under its new name, stops with `RedbRenameConflictException`
+instead of creating the old scheme again.
+
+Action: none for an existing application. Use `[RedbRename]` or `RenamedFrom` for the next rename.
+
+### Custom dialects: rename members
+
+Only for code that implements `ISqlDialect`. `Schemes_UpdateName` is removed; three members are added:
+
+- `Schemes_Rename()`: `UPDATE _schemes SET _name = $1, _renamed_from = $2 WHERE _id = $3`. It replaces
+  `Schemes_UpdateName`, which every scheme rename of the sync used.
+- `Schemes_SelectRenamed()`: `SELECT _id, _name, _renamed_from FROM _schemes WHERE _renamed_from IS NOT NULL`.
+- `Structures_Rename()`: `UPDATE _structures SET _name = $1, _renamed_from = $2 WHERE _id = $3`.
+
+The selects of schemes (`Schemes_SelectByName`, `Schemes_SelectById`, `Schemes_SelectAll`, `Schemes_SelectObjectByName`)
+and of structures (`Structures_SelectByScheme`, `Structures_SelectById`) read `_renamed_from` too. The shipped dialects
+show the statements.
+
+### The database module is never taken back by an older package
+
+A start applies the module of its own package when the database holds an older one, as before; it no longer applies it
+over a newer one. The newer module states which packages it still serves (`pvt_module_compat()` on PostgreSQL and SQL
+Server, the `_schema_compat` table of a SQLite file): an older package among them starts and logs one warning, one that
+is not stops with `RedbSchemaNewerException`, which names the package version to upgrade to, and changes nothing. The
+module goes to `0.7.26` on PostgreSQL and `0.2.45` on SQL Server, and a SQLite file to schema version 13; the same
+versions carry the delete count fix below.
+
+The upgrade script (`GetUpgradeScript()`, `redb schema --upgrade`) follows the rule too: run by hand over a newer module,
+it raises the sentence of `RedbSchemaNewerException` before its first change. psql goes on after an error unless told to
+stop, so run the PostgreSQL script with `psql -v ON_ERROR_STOP=1`; the SQL Server script sets `NOEXEC ON` on refusal, so
+SSMS and sqlcmd compile the rest without running it. SQLite has no script.
+
+Action: none for an application. A host that tells start-up failures apart can catch `RedbSchemaNewerException`: the
+application, not the database, needs upgrading. With `AutoApplyDatabaseUpgrades = false` a newer module that serves the
+package no longer stops the start. No new rights are needed: the function is one more of the module (`GRANT EXECUTE TO`
+the application on SQL Server covers it).
+
+The rule holds for packages from 4.8.0 on. A node of 4.7.x or older still puts its own module back over a newer one, so
+a rolling upgrade from 4.7.x to 4.8.0 keeps the advice of README, "Upgrading a cluster": upgrade every node together, or
+let the DBA apply the new module once and start all nodes with `AutoApplyDatabaseUpgrades = false`. From 4.8.0 on nodes of
+two versions may run against one database.
+
+### WhereHasAncestor: maxDepth counts up from the returned object
+
+All providers. `WhereHasAncestor<T>(condition, maxDepth)` used to read `maxDepth` as how deep below the start of the
+query a matching ancestor was looked for, and returned every descendant of such an ancestor however far below it lay.
+It now counts up from the object returned, as `WhereHasDescendant` counts down: `maxDepth: 1` keeps the objects whose
+parent matches, `maxDepth: 2` those whose parent or grandparent matches. Without `maxDepth` any ancestor counts, as
+before. The ancestor is still looked for below the start of the query, and the depth of the query
+(`TreeQuery<T>(root, maxDepth)`) still counts from its start; a query started from several parents now looks for the
+ancestor below them on every provider.
+
+Action: find the calls that pass `maxDepth` to `WhereHasAncestor` and set it to the distance between the ancestor and
+the objects you want, or drop it when any distance will do. Calls without `maxDepth` need nothing.
+
+A third-party `ISqlDialect` implements one more member, `Query_GetDescendantIdsFromAncestorsSql`.
+
+### IX__values__array_parent_id is dropped
+
+All providers. The index on `_values (_array_parent_id)` is the leading column of `IX__values__array_parent_index`
+(`_array_parent_id, _array_index`), which serves the same lookups and the cascade of the parent key (the foreign key on
+PostgreSQL and SQLite, the key check and the cascade trigger on SQL Server). A new database no longer creates it. On an
+existing database it is removed when the upgrade runs (the module on PostgreSQL and SQL Server, schema step 17 on SQLite),
+but only while another index whose first column is `_array_parent_id` remains: valid and not partial, not filtered on
+SQL Server. A database created by an old version may lack `IX__values__array_parent_index`; there the index stays.
+`DROP INDEX` takes a short exclusive lock on `_values`.
+
+Action: nothing. To put the index back:
+
+```sql
+-- PostgreSQL, without blocking writes
+CREATE INDEX CONCURRENTLY IF NOT EXISTS "IX__values__array_parent_id" ON _values (_array_parent_id);
+-- SQL Server (ONLINE = ON only on editions that support it; leave it out on Standard and Express)
+CREATE INDEX [IX__values__array_parent_id] ON [dbo].[_values]([_array_parent_id]) WITH (ONLINE = ON);
+-- SQLite
+CREATE INDEX IF NOT EXISTS "IX__values__array_parent_id" ON _values (_array_parent_id);
+```
+
+On PostgreSQL and SQL Server the module drops it again on its next version change while the wider index exists; on
+SQLite the step runs once, so an index put back by hand stays.
+
+### Index check at start-up, and the repair
+
+All providers. At start-up redb compares the indexes of the database with those a fresh database of this version has
+(the base schema, and with Pro and the planner on the indexes of the streams query form), and logs one Warning naming
+every index that is missing, INVALID (PostgreSQL, an interrupted concurrent build) or defined otherwise, with what it
+serves. Nothing is built at start-up: an index may have been dropped on purpose. Indexes beyond the expected ones are
+not reported. A database created by an old version may lack some base indexes, for example
+`IX__values__parent_structure` on PostgreSQL databases created before 3.3.
+
+Action: read the Warning after the upgrade. To build what it names:
+
+```
+redb indexes check  -p postgres -c "<connection string>"   # read only; exit code 2 when an index is reported
+redb indexes repair -p postgres -c "<connection string>"   # builds the missing and INVALID base indexes
+```
+
+or `IRedbService.CheckBaseIndexesAsync()` and `RepairBaseIndexesAsync()` from the application, which also cover the Pro
+indexes. The repair builds with `CREATE INDEX CONCURRENTLY` on PostgreSQL (reads and writes go on), `WITH (ONLINE = ON)`
+on SQL Server editions that have it (Enterprise, Developer, Azure SQL); on Standard and Express it prints the statements
+instead, and builds them offline only with `--offline` (`allowOffline: true`), which blocks writes to the table while
+each one builds. An index reported as defined otherwise is never changed: compare the two definitions in the report and
+decide. Where indexes were dropped on purpose, `CheckBaseIndexesOnStart = false` silences the Warning.
+
+### Pro: the streams indexes are built once
+
+PostgreSQL Pro and SQL Server Pro with the planner on. The indexes of the streams query form (`pvt_streams_indexes.sql`)
+were built at every start-up where one was missing. They are now built once, at the upgrade that brings them (and on a
+database redb creates); afterwards a missing one is reported by the index check and not built again, since it may have
+been dropped on purpose. A database whose planner is turned on later, after that upgrade, does not get them at start-up
+either.
+
+Action: if you relied on start-up to bring a dropped streams index back, run `RepairBaseIndexesAsync()` from the
+application (the CLI checks the base indexes only). The trigram index of `StringCollation` is unchanged: it is still
+built at start-up while `CreateStringCollationIndex` is on.
+
+### .NET 10 and .NET 11 only
+
+The packages (`redb.Core`, `redb.Core.Pro`, the PostgreSQL, SQL Server and SQLite providers with their Pro
+variants, `redb.Export`) target `net10.0` and `net11.0`. The `net8.0` and `net9.0` builds are gone: .NET 8 and
+.NET 9 reached end of support on 10 November 2026. The `redb` command-line tool already required .NET 10.
+
+Action: an application on .NET 8 or .NET 9 either stays on 4.7.x or moves its target framework to `net10.0` (or
+`net11.0`) before taking this version. Nothing changes in the API or in the database module.
+
+### SQL Server: saves check the foreign keys
+
+Only for SQL Server (`redb.MSSql`, `redb.MSSql.Pro`). New objects and values are written by a bulk copy, which until
+now skipped the foreign keys of `_objects` and `_values`: a reference to an object that does not exist, or a parent id
+that names no object, was stored, and the reference read back as `null`. PostgreSQL refuses such a save, and now SQL
+Server does too: the save throws the foreign key error of the server (`SqlException`, "The INSERT statement conflicted
+with the FOREIGN KEY constraint ..."), and nothing of it is stored.
+
+Action: an application that saves references by id must save the referenced object first, as on PostgreSQL. Nothing to
+do if your saves never name missing objects.
+
+The database module goes to `0.2.41`. It is applied on the first start, or by the DBA from
+`IRedbService.GetUpgradeScript()` or `redb schema --upgrade` when `AutoApplyDatabaseUpgrades = false`. It disables the
+trigger `tr_auto_create_node_permissions`, as the PostgreSQL schema always had it, so a save creates the same rows on
+both. An application under a role without schema rights no longer needs `ALTER` on the redb tables to save.
+
+A cluster upgrades from 4.7.x as README, "Upgrading a cluster" says: all nodes together, or the DBA applies the script
+once and the nodes start with `AutoApplyDatabaseUpgrades = false`. A node of 4.7.x applying its own module puts the
+database back to `0.2.40`.
+
+Rows stored before the upgrade are not checked, and SQL Server keeps the foreign keys of `_objects` and `_values` marked
+as untrusted until they are validated. A DBA who wants them validated first looks for rows that name missing objects:
+
+```sql
+SELECT 'value' AS kind, v._id, v._Object AS missing_id FROM dbo._values v
+WHERE v._Object IS NOT NULL AND NOT EXISTS (SELECT 1 FROM dbo._objects o WHERE o._id = v._Object)
+UNION ALL
+SELECT 'object', c._id, c._id_parent FROM dbo._objects c
+WHERE c._id_parent IS NOT NULL AND NOT EXISTS (SELECT 1 FROM dbo._objects p WHERE p._id = c._id_parent);
+```
+
+and, when it returns nothing, validates the keys once (this reads both tables and holds a schema lock while it runs):
+
+```sql
+ALTER TABLE dbo._objects WITH CHECK CHECK CONSTRAINT ALL;
+ALTER TABLE dbo._values WITH CHECK CHECK CONSTRAINT ALL;
+```
+
+### Custom dialects: Query_WrapPvtWithObjectRows
+
+Only for code that implements `ISqlDialect` itself. `Query_WrapPvtWithObjectJson(innerSql, maxDepth)` is replaced by
+`Query_WrapPvtWithObjectRows(innerSql)`: the `_objects` row of every id of the inner list, in its order, with the
+columns of `ObjectStorage_SelectObjectsByIds`. A Free list read no longer builds object JSON in that statement; the
+lazy loader reads the Props. On SQL Server and PostgreSQL the inner list returns `_ord` next to `_id` (modules `0.2.45`
+and `0.7.26`), the position of the row in the order of the query: sort by it after the join, since a derived table
+keeps no order.
+
+Implement the new member `Query_WrapPvtWithIds(innerSql)` as well: the ids of the inner list alone, one column
+(`SELECT t._id FROM (innerSql) t` on the stock dialects). `Query<T>().DeleteAsync()` on Free reads them before it
+deletes them through `ObjectStorage_DeleteByIds`; return null when the dialect has no v2-pvt module.
+
+### Custom tree providers: the interceptor pipeline
+
+`DeleteSubtreeAsync` now runs the delete interceptors (`DeletingAsync`, `DeletedAsync`) with the whole subtree, and
+removes the deleted objects from the Props cache, as `DeleteAsync` does. For that the tree provider receives the same
+interceptor pipeline as the object storage.
+
+Only for code that subclasses a tree provider or a service:
+
+- `TreeProviderBase`, `ProTreeProviderBase` and the stock tree providers take a last constructor argument
+  `RedbSaveInterceptorPipeline? saveInterceptors = null`. Pass the pipeline your object storage gets, or the delete
+  interceptors do not run on a subtree delete.
+- `RedbServiceBase.CreateTreeProvider` has a last parameter `RedbSaveInterceptorPipeline? saveInterceptors`: add it to
+  an override and hand it to the tree provider.
+
+An interceptor that handles deletes now also sees subtree deletes: `ObjectIds` holds the start object and every
+descendant, `DeletedCount` the objects of the subtree this call deleted.
+
+### Custom query providers: ExecuteDeleteAsync with a JSON filter is removed
+
+`IRedbQueryProvider.ExecuteDeleteAsync(long schemeId, string? filterJson)` is removed, with its implementations in
+`QueryProviderBase` and `TreeQueryProviderBase`. It asked the database for a function of the legacy search module,
+which no shipped provider installs any more, and threw `NotSupportedException` on every one of them.
+
+- Delete through a query: `await redb.Query<T>().Where(...).DeleteAsync()` (or `TreeQuery<T>(...)`).
+- Code that calls the provider directly passes a `FilterExpression`:
+  `ExecuteDeleteAsync(schemeId, filter, cancellationToken)`, `null` for every object of the scheme.
+- A provider that overrode the removed method drops the override; the `FilterExpression` overload is the one that runs.
+
+### Custom dialects and providers: removed legacy members
+
+Only for code that implements `ISqlDialect` or subclasses `QueryProviderBase` / `TreeQueryProviderBase`. Every query of
+a shipped provider runs through the v2-pvt module of its dialect (`Query_BuildPvtSqlFunction`, `pvt_build_*_sql`); the
+legacy search, aggregate and window functions are gone from every shipped database, and the members that named them
+threw `NotSupportedException` on every shipped dialect. They are removed.
+
+`ISqlDialect`, removed (delete the implementations from a custom dialect):
+
+- Search: `Query_SearchObjectsFunction`, `Query_SearchObjectsBaseFunction`, `Query_SearchTreeObjectsFunction`,
+  `Query_SearchTreeObjectsBaseFunction`, `Query_SearchObjectsSimpleSql`, `Query_SearchTemplate`,
+  `Query_SearchWithDistinctTemplate`. Replaced by `Query_BuildPvtSqlInvocation` and the `Query_WrapPvtWith*` wrappers.
+- Projection: `Query_SearchObjectsProjectionByPathsFunction`, `Query_SearchObjectsProjectionByIdsFunction`,
+  `Query_ProjectionByPathsTemplate`, `Query_ProjectionByIdsTemplate`. Replaced by `Query_BuildPvtProjectionSqlFunction`;
+  a projection the module cannot build reads whole objects through `Query_BuildPvtSqlInvocation`.
+- Trees: `Query_TreeCountNormalSql`, `Query_TreeCountWithParentIdsSql`, `Query_TreeSearchNormalSql`,
+  `Query_TreeSearchWithParentIdsSql`, `Query_HasAncestorTreeSql`, `Query_HasAncestorNormalSql`,
+  `Query_HasDescendantSql`. The tree providers build their statements with `pvt_build_query_sql` (tree source modes).
+- Aggregates and windows: `Query_AggregateFieldSql`, `Query_AggregateBatchSql`, `Query_AggregateBatchPreviewSql`,
+  `Query_AggregateGroupedSql`, `Query_WindowSql`. The providers call `pvt_build_aggregate_sql`, `pvt_build_groupby_sql`
+  and `pvt_build_window_sql`.
+- Unused by any provider: `Query_CountTemplate`, `Query_SearchFullTemplate`, `Query_TreeSqlPreviewFunction` (the
+  templates of the removed search functions), `Query_JsonCast`, `Query_TextArrayCast`, `Query_BigintArrayCast` (parameter
+  casts no statement takes any more), `Tree_GetObjectJson`, `Tree_SelectChildrenIds`, `Tree_SelectParentId` (the tree
+  providers read through `pvt_build_query_sql` and the props loader). Nothing replaces them.
+
+`QueryProviderBase`:
+
+- `ExecuteToListAsync` and `ExecuteCountAsync` read through the v2-pvt module only; a dialect whose
+  `Query_BuildPvtSqlFunction` returns null gets `NotSupportedException`. They fell back to the removed search functions.
+- Abstract now, implemented by every shipped provider: `ExecuteAggregateBatchAsync(..., string? filterJson)`,
+  `ExecuteGroupedAggregateAsync(..., string? filterJson, ...)`, `ExecuteWindowQueryAsync(..., string? filterJson, ...)`
+  and `GetAggregateSqlPreviewAsync`. A provider that relied on the base bodies implements them; build the preview from
+  `ParseAggregateRequests(selector)`, the requests the execution reads.
+- `ExecuteAggregateAsync(..., string? filterJson)` runs as a one-request `ExecuteAggregateBatchAsync`.
+- Removed: `ParseAggregateExpressionForPreview`. Use `ParseAggregateRequests`.
+
+`TreeQueryProviderBase`:
+
+- Abstract now: `ExecuteTreeToListAsync` and `ExecuteTreeCountAsync`; their base bodies read the removed tree functions.
+- Removed: `ExecuteOptimizedWhereHasAncestor` and `ExecuteOptimizedWhereHasDescendant`. Resolve a has-filter into object
+  ids with `pvt_build_query_sql` and run the rest of the query, as the stock tree providers do; a filter without a target
+  scheme ends in `UnresolvedTreeFilter()`.
+
+### User configuration: one service class
+
+`redb.Core.Configuration.UserConfigurationService` is the user configuration service of every provider and takes its
+statements from the dialect. `redb.Postgres.Configuration.UserConfigurationService` and
+`redb.SQLite.Configuration.UserConfigurationService`, copies with the same SQL written into them, are removed.
+
+Who is affected:
+
+- Code that resolves `IUserConfigurationService` from DI changes nothing.
+- Code that constructs `redb.Core.Configuration.UserConfigurationService` by hand passes the dialect as a fourth
+  argument: `new UserConfigurationService(redb, context, configuration, dialect)`, the `ISqlDialect` of the provider
+  (`PostgreSqlDialect`, `MsSqlDialect`, `SqliteDialect`).
+- Code that names `redb.Postgres.Configuration.UserConfigurationService` or `redb.SQLite.Configuration.UserConfigurationService`
+  uses `redb.Core.Configuration.UserConfigurationService`.
+
+### Pro migrations: OnTypeChange removed
+
+`IPropertyMigrationBuilder.OnTypeChange<TFrom, TTo>()`, `ITypeChangeMigrationBuilder` with its `Using(...)` and
+`MigrationType.TypeChange` are removed. A migration configured with them compiled, and threw `NotImplementedException`
+when it ran: no version converted a value through them.
+
+- A change of a property's type needs no migration: the scheme sync converts the stored values when the Props class
+  changes the type (`SyncSchemeAsync`, on start).
+- A conversion of your own on top of it (a unit change, a rounding) goes to `Transform(...)` on the property, which reads
+  the values already of the new type, or to `ComputedFrom(...)` from another property.
+- Code that names the removed members does not compile: delete the `OnTypeChange` call and its `Using`.
+
+### Pro SQL generators and provider connections: unused public members removed
+
+Only for code that calls the SQL generators of the Pro providers or the connection classes of the providers directly.
+Queries through `IRedbService` and `IRedbQueryable<TProps>` are not affected.
+
+- `PvtSqlGenerator.GenerateExistsClause(...)` and `PvtSqlGenerator.GeneratePvtSelect(...)` of redb.Postgres.Pro,
+  redb.MSSql.Pro and redb.SQLite.Pro are removed, with the record `CompiledPvtQuery` and the namespace
+  `redb.Core.Pro.Query.Models` that held it. No query of the providers used them; a statement of your own built from
+  them goes through the query API (`Query<TProps>()`, `ToSqlStringAsync()` shows the statement it sends).
+- `NpgsqlRedbConnection.ExecuteJsonBetweenAsync(...)` and `NpgsqlRedbConnection.QueryThenAsync<T1, T2>(...)` of
+  redb.Postgres and `SqlRedbConnection.QueryResultSetsAsync<T1, T2>(...)` of redb.MSSql are internal: they serve the
+  batches of the Pro providers. Send statements of your own through `QueryAsync<T>(...)`, `ExecuteJsonAsync(...)` and
+  `ExecuteAsync(...)` inside a transaction.
+- Delete `using redb.Core.Pro.Query.Models;` where it stands: the namespace is gone.
+
 ## 4.7.5
 
 ### TimeSpan and TimeOnly are stored as ticks
@@ -164,6 +579,51 @@ it first.
 
 5. Check the new database with the two queries above, then point the applications at it.
 
+## 4.7.1
+
+### SQL Server: the database module version
+
+Only for SQL Server. From 4.6.1 to 4.7.0 the package asked for module `0.2.40` while the module it installs reports
+`0.2.39`: every start applied the module again, and a start with `AutoApplyDatabaseUpgrades = false` or under a role
+without schema rights stopped with `RedbSchemaOutdatedException`, also right after the upgrade script was applied.
+
+Action: update to 4.7.1. The module goes to `0.2.40` once, and later starts leave it alone.
+
+If you cannot update the package yet: after the module is deployed (a normal start, or the script from
+`GetUpgradeScript()`), have the DBA run this once in the application database, as a batch of its own:
+
+```sql
+ALTER FUNCTION dbo.pvt_module_version()
+RETURNS nvarchar(50)
+WITH SCHEMABINDING
+AS
+BEGIN
+    RETURN N'0.2.40';
+END
+```
+
+The application then starts with `AutoApplyDatabaseUpgrades = false` and no longer applies the module on every start.
+The later update to 4.7.1 finds `0.2.40` and changes nothing.
+
+### SQL Server: rights of an application on a database the DBA deployed
+
+On SQL Server up to the 4.7 line, an application that did not deploy the schema needs these rights to save new objects:
+
+```sql
+ALTER ROLE db_datareader ADD MEMBER [app];
+ALTER ROLE db_datawriter ADD MEMBER [app];
+GRANT EXECUTE TO [app];
+GRANT ALTER ON OBJECT::dbo._objects TO [app];
+GRANT ALTER ON OBJECT::dbo._values TO [app];
+GRANT ALTER ON OBJECT::dbo._scheme_metadata_cache TO [app];
+```
+
+Without `ALTER` on `_objects` and `_values` it starts, reads, updates and deletes, but every save of a new object fails
+with "Bulk copy failed. User does not have ALTER TABLE permission on table '_objects'". `ALTER` is a schema right on that
+table: the bulk copy of new rows asks for it. Without `ALTER` on `_scheme_metadata_cache` the start logs "Failed to warmup
+metadata cache during initialization" and goes on. The maintenance calls of `IMaintenanceProvider` need more: statistics
+need `ALTER` on the analysed tables, table statistics need `VIEW DATABASE PERFORMANCE STATE`.
+
 ## 4.6.0
 
 ### Grouping: refusals instead of empty or default answers
@@ -184,6 +644,31 @@ A tree query's `GroupByArray` groups only its subtree (it grouped the whole sche
 
 Action: none for queries in the supported forms. A query that now throws was returning a wrong answer; rewrite the
 computation after the query, or group by a stored field.
+
+### Free: tree queries return other rows
+
+Only for the free providers (`redb.Postgres`, `redb.MSSql`, `redb.SQLite`); the Pro providers already answered this
+way. From 3.0.0 to 4.5.1 a free tree query took the depth of its walk from the props depth (`WithMaxRecursionDepth`, 10 by
+default) and not from `maxDepth`. Three results change:
+
+- `TreeQuery(root, maxDepth)`, with one start node or several, stops at `maxDepth` levels below the start. It returned
+  the whole subtree, so lists get shorter and counts and aggregates smaller. `WhereDescendantsOf(node, maxDepth)`
+  likewise.
+- A tree query without `maxDepth` covers the whole subtree. A subtree deeper than the props depth was cut at that
+  level, so a tree deeper than 10 levels now returns more rows.
+- `WhereLevel` on `TreeQuery(node)` counts from the node the query starts from: level 0 is the node, level 1 its
+  children, as `maxDepth` counts. It counted from the root of the whole tree. `TreeQuery<T>()` without a start node is
+  unchanged.
+
+Action: review the code that reads a free tree query with `maxDepth` or `WhereLevel`, and the code that relied on the
+cut at 10 levels (page sizes, totals). A caller that worked around the old answer by filtering the levels in memory
+can drop the workaround.
+
+The answers come from the SQL module of the database together with the package: PostgreSQL `0.7.23`, SQL Server
+`0.2.39`, SQLite `0.6.13`. Start-up applies the module itself. With `AutoApplyDatabaseUpgrades = false`, or under a
+role that may not change the schema, start-up stops with `RedbSchemaOutdatedException` until the module is applied:
+take the script from `IRedbService.GetUpgradeScript()` or `redb schema --upgrade` and run it. SQLite has no script, its
+database file is upgraded by the process.
 
 ### Custom query providers: one method for array groupings
 
@@ -317,7 +802,8 @@ while, the file busy meanwhile. Plan the first start of 4.4 on a large SQLite da
 
 ### Value-leading indexes
 
-Every value column gets an index led by the value, so a filter on a field reads one range of it:
+Every value column gets an index led by the value, so a filter on a field reads one range of it (on SQL Server every
+column but the string one: `nvarchar(max)` cannot be an index key):
 
 - **PostgreSQL** (PVT module 0.7.16): `(_id_structure, <value>, _id_object) INCLUDE (_array_index)`, replacing
   `IX__values__{String,Long,DateTimeOffset,Numeric}_not_null` and `ix__values__array_null_structure`.

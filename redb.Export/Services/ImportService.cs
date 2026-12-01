@@ -793,6 +793,7 @@ public sealed class ImportService
         dt.Columns.Add("_structure_hash", typeof(object));
         dt.Columns.Add("_type", typeof(long));
         dt.Columns.Add("_tags", typeof(string));
+        dt.Columns.Add("_renamed_from", typeof(string));
         return dt;
     }
 
@@ -806,7 +807,8 @@ public sealed class ImportService
             r.NameSpace ?? (object)DBNull.Value,
             GuidDb(r.StructureHash),
             r.SchemeType,
-            r.Tags ?? (object)DBNull.Value
+            r.Tags ?? (object)DBNull.Value,
+            r.RenamedFrom ?? (object)DBNull.Value
         );
     }
 
@@ -835,6 +837,7 @@ public sealed class ImportService
         dt.Columns.Add("_lazy", typeof(bool));
         dt.Columns.Add("_unique_scope", typeof(long));
         dt.Columns.Add("_tags", typeof(string));
+        dt.Columns.Add("_renamed_from", typeof(string));
         return dt;
     }
 
@@ -862,7 +865,8 @@ public sealed class ImportService
             r.UniqueVersion ?? (object)DBNull.Value,
             r.Lazy ?? (object)DBNull.Value,
             r.UniqueScope ?? (object)DBNull.Value,
-            r.Tags ?? (object)DBNull.Value
+            r.Tags ?? (object)DBNull.Value,
+            r.RenamedFrom ?? (object)DBNull.Value
         );
     }
 

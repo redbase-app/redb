@@ -60,9 +60,14 @@ public static class DbErrorClassifier
     /// <summary>
     /// A unique index or constraint rejected the row: PostgreSQL 23505, SQL Server 2601 (unique
     /// index) or 2627 (unique constraint), SQLite extended code 2067 (SQLITE_CONSTRAINT_UNIQUE).
+    /// A primary key is not one of them: PostgreSQL and SQL Server report its clash with the same
+    /// codes, and it is told apart by name - every primary key of the redb schema is named
+    /// <c>PK__&lt;table&gt;</c> (PostgreSQL folds it to <c>pk__</c>). SQLite reports it with its own
+    /// extended code (1555), which never matched.
     /// </summary>
     public static bool IsUniqueViolation(Exception ex) =>
-        Any(ex, pgState: s => s == "23505", mssqlNumber: n => n is 2601 or 2627, sqlite: c => c == 2067);
+        Any(ex, pgState: s => s == "23505", mssqlNumber: n => n is 2601 or 2627, sqlite: c => c == 2067)
+        && DescribeUniqueViolation(ex).ConstraintName?.StartsWith("PK__", StringComparison.OrdinalIgnoreCase) != true;
 
     /// <summary>
     /// What the driver said about a unique violation: the constraint or index name, its own detail

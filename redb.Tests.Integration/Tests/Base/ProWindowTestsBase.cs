@@ -56,6 +56,33 @@ public abstract class ProWindowTestsBase : WindowTestsBase
     }
 
     [Fact]
+    public async Task Window_WithoutBaseFields_ReadsItsFieldsAlone_AndLeavesOutTheTrash()
+    {
+        // A window that reads no base field takes its rows from the fields alone: _objects is joined only when the
+        // window reads one of its columns. The objects of the fields are those of the scheme, so a soft-deleted object
+        // (moved to the trash, its values kept) stays out as before.
+        var tag = Guid.NewGuid().ToString("N")[..8];
+        var department = $"win-t-{tag}";
+        var ids = await Redb.SaveAsync(Enumerable.Range(0, 6)
+            .Select(i => TestDataFactory.CreateEmployee(i, firstName: $"T{tag}{i}", salary: 50000m + i * 1000m, department: department))
+            .ToList());
+        await Redb.SoftDeleteAsync(new[] { ids[5] });
+
+        var window = Redb.Query<EmployeeProps>().Where(e => e.Department == department)
+            .WithWindow(w => w.PartitionBy(e => e.Department).OrderByDesc(e => e.Salary));
+
+        var rows = await window.SelectAsync(e => new { e.Props.Salary, Rank = Win.RowNumber() });
+        rows.Select(r => r.Salary).Should().BeEquivalentTo(new[] { 50000m, 51000m, 52000m, 53000m, 54000m },
+            "the soft-deleted object is not in the window");
+        rows.Select(r => r.Rank).Should().BeEquivalentTo(new long[] { 1, 2, 3, 4, 5 });
+
+        (await window.ToSqlStringAsync(e => new { e.Props.Salary, Rank = Win.RowNumber() }))
+            .Should().Contain("FROM pvt_cte p").And.NotContain("JOIN pvt_cte p");
+        (await window.ToSqlStringAsync(e => new { e.Id, e.Props.Salary, Rank = Win.RowNumber() }))
+            .Should().Contain("JOIN pvt_cte p", "a base field of the window is read from _objects");
+    }
+
+    [Fact]
     public async Task Window_SqlPreview_CarriesTheFilter()
     {
         // ToSqlStringAsync of a window after Where used to drop the filter: the preview is the SQL that runs.

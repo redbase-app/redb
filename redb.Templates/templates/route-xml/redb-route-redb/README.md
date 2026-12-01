@@ -16,6 +16,9 @@ The module is a package (`.tpkg`) that a Tsak worker loads from its `modules/` f
 to run. The worker ships redb, its providers and Pro: the module references `redb.Core` only for
 `[RedbScheme]`, and its own assembly (the props classes) travels in the package.
 
+The project targets net10.0, the framework of the Tsak worker that loads it:
+a module built for net11.0 does not load in that worker.
+
 ## The redb instance
 
 `storage="local"` names a redb instance of the context, set in `config/context.sample.json` under

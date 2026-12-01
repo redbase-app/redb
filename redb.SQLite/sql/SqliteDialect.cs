@@ -424,13 +424,13 @@ public class SqliteDialect : ISqlDialect
     // ============================================================
 
     public string Schemes_SelectByName() =>
-        "SELECT _id, _name, _alias, _name_space, _structure_hash, _tags, _type FROM _schemes WHERE _name = $1";
+        "SELECT _id, _name, _alias, _name_space, _structure_hash, _tags, _renamed_from, _version, _type FROM _schemes WHERE _name = $1";
 
     public string Schemes_SelectById() =>
-        "SELECT _id, _name, _alias, _name_space, _structure_hash, _tags, _type FROM _schemes WHERE _id = $1";
+        "SELECT _id, _name, _alias, _name_space, _structure_hash, _tags, _renamed_from, _version, _type FROM _schemes WHERE _id = $1";
 
     public string Schemes_SelectAll() =>
-        "SELECT _id, _name, _alias, _name_space, _structure_hash, _tags, _type FROM _schemes";
+        "SELECT _id, _name, _alias, _name_space, _structure_hash, _tags, _renamed_from, _version, _type FROM _schemes";
 
     public string Schemes_Insert() =>
         "INSERT INTO _schemes (_id, _name, _alias, _type) VALUES ($1, $2, $3, $4)";
@@ -443,8 +443,14 @@ public class SqliteDialect : ISqlDialect
     public string Schemes_UpdateHash() =>
         "UPDATE _schemes SET _structure_hash = unhex(replace($1,'-','')) WHERE _id = $2";
 
-    public string Schemes_UpdateName() =>
-        "UPDATE _schemes SET _name = $1 WHERE _id = $2";
+    public string Schemes_UpdateVersion() =>
+        "UPDATE _schemes SET _version = $1 WHERE _id = $2 AND COALESCE(_version, 0) < $1";
+
+    public string Schemes_Rename() =>
+        "UPDATE _schemes SET _name = $1, _renamed_from = $2 WHERE _id = $3";
+
+    public string Schemes_SelectRenamed() =>
+        "SELECT _id, _name, _renamed_from FROM _schemes WHERE _renamed_from IS NOT NULL";
 
     public string Schemes_UpdateAlias() =>
         "UPDATE _schemes SET _alias = $1 WHERE _id = $2";
@@ -459,7 +465,7 @@ public class SqliteDialect : ISqlDialect
         "SELECT _id FROM _schemes WHERE _name = $1 LIMIT 1";
 
     public string Schemes_SelectObjectByName() =>
-        "SELECT _id, _name, _alias, _name_space, _structure_hash, _tags, _type FROM _schemes WHERE _name = $1 AND _type = $2";
+        "SELECT _id, _name, _alias, _name_space, _structure_hash, _tags, _renamed_from, _version, _type FROM _schemes WHERE _name = $1 AND _type = $2";
 
     public string Schemes_InsertObject() =>
         "INSERT INTO _schemes (_id, _name, _type) VALUES ($1, $2, $3)";
@@ -476,7 +482,7 @@ public class SqliteDialect : ISqlDialect
         SELECT _id, _id_parent, _id_scheme, _id_override, _id_type, _id_list,
                _name, _alias, _order, _readonly, _allow_not_null,
                _collection_type, _key_type, _is_compress, _store_null,
-               _unique, _unique_version, _unique_scope, _lazy, _tags,
+               _unique, _unique_version, _unique_scope, _lazy, _tags, _renamed_from,
                _default_value, _default_editor
         FROM _structures WHERE _id_scheme = $1
         """;
@@ -525,6 +531,9 @@ public class SqliteDialect : ISqlDialect
     public string Structures_UpdateTags() =>
         "UPDATE _structures SET _tags = $1 WHERE _id = $2";
 
+    public string Structures_Rename() =>
+        "UPDATE _structures SET _name = $1, _renamed_from = $2 WHERE _id = $3";
+
     public string Schemes_UpdateTags() =>
         "UPDATE _schemes SET _tags = $1 WHERE _id = $2";
 
@@ -533,7 +542,7 @@ public class SqliteDialect : ISqlDialect
         SELECT _id, _id_parent, _id_scheme, _id_override, _id_type, _id_list,
                _name, _alias, _order, _readonly, _allow_not_null,
                _collection_type, _key_type, _is_compress, _store_null,
-               _unique, _unique_version, _unique_scope, _lazy, _tags,
+               _unique, _unique_version, _unique_scope, _lazy, _tags, _renamed_from,
                _default_value, _default_editor
         FROM _structures WHERE _id = $1
         """;
@@ -705,9 +714,6 @@ public class SqliteDialect : ISqlDialect
     // === TREE SQL ===
     // ============================================================
 
-    public string Tree_GetObjectJson() =>
-        "SELECT get_object_json($1, $2)";
-
     public string Tree_SelectChildrenJson() =>
         // No subquery wrapper / `WHERE json_data IS NOT NULL`: that referenced the
         // computed get_object_json column from the outer query, which made SQLite
@@ -730,9 +736,6 @@ public class SqliteDialect : ISqlDialect
         WHERE o._id_parent = $1
         ORDER BY o._name, o._id
         """;
-
-    public string Tree_SelectChildrenIds() =>
-        "SELECT o._id FROM _objects o WHERE o._id_parent = $1 ORDER BY o._name, o._id";
 
     public string Tree_SelectSchemeAndJson() =>
         "SELECT _id_scheme as SchemeId, get_object_json(_id, 1) as JsonData FROM _objects WHERE _id = $1";
@@ -769,9 +772,6 @@ public class SqliteDialect : ISqlDialect
 
     public string Tree_ObjectExists() =>
         "SELECT _id FROM _objects WHERE _id = $1 LIMIT 1";
-
-    public string Tree_SelectParentId() =>
-        "SELECT _id_parent FROM _objects WHERE _id = $1";
 
     public string Tree_UpdateParent() =>
         // _hash = NULL: the parent is part of the object hash and this update bypasses the save
@@ -975,7 +975,7 @@ public class SqliteDialect : ISqlDialect
         "SELECT _id as Id FROM _objects WHERE _id IN (SELECT value FROM json_each($1))";
 
     public string ObjectStorage_SelectExistingCreateDates() =>
-        "SELECT _id as Id, _date_create as DateCreate FROM _objects WHERE _id IN (SELECT value FROM json_each($1))";
+        "SELECT o._id as Id, o._date_create as DateCreate, s._structure_hash as SchemeHash FROM _objects o JOIN _schemes s ON s._id = o._id_scheme WHERE o._id IN (SELECT value FROM json_each($1))";
 
     public string ObjectStorage_SelectIdHashPairs() =>
         "SELECT _id as Id, _hash as Hash FROM _objects WHERE _id IN (SELECT value FROM json_each($1))";
@@ -1093,6 +1093,22 @@ public class SqliteDialect : ISqlDialect
         LEFT JOIN sqlite_stat1 s ON s.idx = m.name
         WHERE m.type = 'index' AND m.tbl_name NOT LIKE 'sqlite_%'
         ORDER BY m.tbl_name, m.name
+        """;
+
+    // The index check: the named indexes of the redb tables (an autoindex of a constraint has no name of ours). Key
+    // columns from index_xinfo (key = 1, the rowid left out); SQLite has no included columns and no invalid index.
+    public string? Schema_SelectIndexShapes() =>
+        """
+        SELECT m.name                                       AS "Name",
+               m.tbl_name                                   AS "Table",
+               COALESCE(il."unique", 0)                     AS "IsUnique",
+               (SELECT group_concat(name, ',') FROM (SELECT x.name AS name FROM pragma_index_xinfo(m.name) x
+                    WHERE x.key = 1 AND x.cid >= 0 ORDER BY x.seqno)) AS "KeyColumnsCsv",
+               NULL                                         AS "IncludedColumnsCsv",
+               1                                            AS "IsValid"
+        FROM sqlite_master m
+        LEFT JOIN pragma_index_list(m.tbl_name) il ON il.name = m.name
+        WHERE m.type = 'index' AND m.tbl_name LIKE '\_%' ESCAPE '\' AND m.name NOT LIKE 'sqlite_autoindex%'
         """;
 
     // Maximum-compat fallback: no dbstat (may not be compiled in) and no sqlite_stat1 (does
@@ -1277,116 +1293,27 @@ public class SqliteDialect : ISqlDialect
     // === QUERY PROVIDER SQL ===
     // ============================================================
 
-    public string Query_SearchObjectsFunction() =>
-        throw new NotSupportedException(LegacyPgRemovedMsg + " (search_objects_with_facets)");
-
-    public string Query_SearchObjectsBaseFunction() =>
-        throw new NotSupportedException(LegacyPgRemovedMsg + " (search_objects_with_facets_base)");
-
-    public string Query_SearchObjectsProjectionByPathsFunction() =>
-        throw new NotSupportedException(LegacyPgRemovedMsg + " (search_objects_with_projection_by_paths)");
-
-    public string Query_SearchObjectsProjectionByIdsFunction() =>
-        throw new NotSupportedException(LegacyPgRemovedMsg + " (search_objects_with_projection_by_ids)");
-
-    public string Query_SearchTreeObjectsFunction() =>
-        throw new NotSupportedException(LegacyPgRemovedMsg + " (search_tree_objects_with_facets)");
-
-    public string Query_SearchTreeObjectsBaseFunction() =>
-        throw new NotSupportedException(LegacyPgRemovedMsg + " (search_tree_objects_with_facets_base)");
-
-    public string Query_CountTemplate() =>
-        "SELECT ({0}($1, $2, NULL, NULL, NULL, $3))->>'total_count'";
-
-    public string Query_SearchTemplate() =>
-        "SELECT {0}($1, $2, $3, $4, $5, $6) as result";
-
-    public string Query_SearchWithDistinctTemplate() =>
-        "SELECT {0}($1, $2, $3, $4, $5, $6, $7) as result";
-
-    public string Query_SearchFullTemplate() =>
-        "SELECT {0}($1, $2, $3, $4, $5, $6, $7, $8) as result";
-
-    public string Query_JsonCast() => "";
-
-    public string Query_TextArrayCast() => "";
-
-    public string Query_BigintArrayCast() => "";
-
-    public string Query_ProjectionByPathsTemplate() =>
-        throw new NotSupportedException(LegacyPgRemovedMsg + " (projection_by_paths template)");
-
-    public string Query_ProjectionByIdsTemplate(string structureIdsArray) =>
-        throw new NotSupportedException(LegacyPgRemovedMsg + " (projection_by_ids template)");
-
     public string Query_CheckPermissionSql() =>
         "SELECT EXISTS(SELECT 1 FROM v_user_permissions WHERE user_id = $2 AND object_id IN ($1, 0) AND can_select = 1) as has_permission";
-
-    // --------------------------------------------------------
-    // Legacy aggregate/window/grouped SQL — DEPRECATED for Sqlite.
-    // PG free path is fully PVT (see SqliteQueryProvider.Aggregation.cs /
-    // .Grouping.cs / .Window.cs / .GroupedWindow.cs which override base methods
-    // and call pvt_build_aggregate_sql / pvt_build_groupby_sql /
-    // pvt_build_array_groupby_sql / pvt_build_window_sql).
-    // Throwing here makes any regression on PG immediately visible in tests.
-    // MSSql still uses its own MsSqlDialect implementations.
-    // --------------------------------------------------------
-    private const string LegacyPgRemovedMsg =
-        "Legacy SQLite SQL path is removed. PG provider must use the v2-pvt pipeline.";
-
-    public string Query_AggregateBatchPreviewSql() =>
-        throw new NotSupportedException(LegacyPgRemovedMsg + " (aggregate_batch_preview)");
-
-    public string Query_AggregateFieldSql() =>
-        throw new NotSupportedException(LegacyPgRemovedMsg + " (aggregate_field)");
 
     public string Query_SqlPreviewTemplate() =>
         "SELECT {0}($1, $2, $3, $4, $5, $6, $7) as sql_preview";
 
-    public string Query_AggregateBatchSql() =>
-        throw new NotSupportedException(LegacyPgRemovedMsg + " (aggregate_batch)");
-
     /// <summary>
-    /// Simple search for Delete operations - LEGACY. PG must migrate to PVT pipeline.
+    /// SQLite: the descendants of the given objects down to depthLimit levels below them.
     /// </summary>
-    public string Query_SearchObjectsSimpleSql() =>
-        throw new NotSupportedException(LegacyPgRemovedMsg + " (search_objects_simple)");
-
-    public string Query_AggregateGroupedSql() =>
-        throw new NotSupportedException(LegacyPgRemovedMsg + " (aggregate_grouped)");
-
-    public string Query_WindowSql() =>
-        throw new NotSupportedException(LegacyPgRemovedMsg + " (query_with_window)");
-
-    public string Query_TreeCountNormalSql(string functionName) =>
-        $"SELECT (result->>'total_count') FROM {functionName}($1, $2, 1, 0, NULL, $3) as result";
-
-    public string Query_TreeSearchNormalSql(string functionName) =>
-        $"SELECT result->>'objects' FROM {functionName}($1, $2, $3, $4, $5, $6) as result";
-
-    /// <summary>
-    /// Tree search with parent_ids array (8 params).
-    /// </summary>
-    public string Query_TreeSearchWithParentIdsSql(string functionName) =>
-        $"SELECT result->>'objects' FROM {functionName}($1, $2, $3, $4, $5, $6, $7, $8) as result";
-
-    /// <summary>
-    /// HasAncestor with tree function (8 params).
-    /// </summary>
-    public string Query_HasAncestorTreeSql(string functionName) =>
-        throw new NotSupportedException(LegacyPgRemovedMsg + " (has_ancestor over " + functionName + ")");
-
-    /// <summary>
-    /// HasAncestor with normal function (6 params).
-    /// </summary>
-    public string Query_HasAncestorNormalSql(string functionName) =>
-        throw new NotSupportedException(LegacyPgRemovedMsg + " (has_ancestor over " + functionName + ")");
-
-    /// <summary>
-    /// HasDescendant with normal function (6 params).
-    /// </summary>
-    public string Query_HasDescendantSql(string functionName) =>
-        throw new NotSupportedException(LegacyPgRemovedMsg + " (has_descendant over " + functionName + ")");
+    public string Query_GetDescendantIdsFromAncestorsSql(string idsString, int depthLimit) =>
+        $@"WITH RECURSIVE descendants AS (
+            SELECT _id, 1 as level
+            FROM _objects
+            WHERE _id_parent IN ({idsString})
+            UNION ALL
+            SELECT o._id, d.level + 1
+            FROM _objects o
+            INNER JOIN descendants d ON o._id_parent = d._id
+            WHERE d.level < {depthLimit}
+        )
+        SELECT DISTINCT _id FROM descendants";
 
     /// <summary>
     /// SQLite: WITH RECURSIVE for traversing ancestors.
@@ -1405,12 +1332,6 @@ public class SqliteDialect : ISqlDialect
         SELECT DISTINCT _id FROM ancestors WHERE _id_parent IS NULL OR level > 0";
 
     /// <summary>
-    /// SQLite: extract total_count from tree function result.
-    /// </summary>
-    public string Query_TreeCountWithParentIdsSql(string functionName) =>
-        $"SELECT (result->>'total_count') as \"Value\" FROM {functionName}($1, $2, $3, 1, 0, NULL, $4, $5) as result";
-
-    /// <summary>
     /// SQLite: Load objects by IDs as JSON using get_object_json function.
     /// </summary>
     public string Query_LoadObjectsByIdsSql(string idsString, int maxDepth) =>
@@ -1426,8 +1347,6 @@ public class SqliteDialect : ISqlDialect
     // ============================================================
 
     public string Query_SqlPreviewFunction() => "get_search_sql_preview";
-
-    public string Query_TreeSqlPreviewFunction() => "get_search_tree_sql_preview";
 
     public string Query_TreeSqlPreviewBaseFunction() => "get_search_tree_sql_preview_base";
 
@@ -1488,14 +1407,14 @@ public class SqliteDialect : ISqlDialect
         ORDER BY sub._rn
         """;
 
-    public string? Query_WrapPvtWithObjectJson(string innerSql, int maxDepth) =>
-        $"SELECT get_object_json(t._id, {maxDepth}) AS \"Value\" FROM (\n{innerSql}\n) t";
-
     public string? Query_WrapPvtWithCount(string innerSql) =>
         $"SELECT count(*) FROM (\n{innerSql}\n) t";
 
     public string? Query_WrapPvtWithExists(string innerSql) =>
         $"SELECT EXISTS(SELECT 1 FROM (\n{innerSql}\n) t)";
+
+    public string? Query_WrapPvtWithIds(string innerSql) =>
+        $"SELECT t._id FROM (\n{innerSql}\n) t";
 
     // The v2-pvt module of SQLite is the native extension (redbsqlite.dll/.so/.dylib), versioned by
     // PVT_MODULE_VERSION in native/src/redb_pvt.c. The Free service asks this function at

@@ -231,7 +231,10 @@ namespace redb.SQLite.Data
             //    without REDB_SQLITE_EXTENSION — mirrors redb.Examples' resolver.
             for (var dir = new DirectoryInfo(baseDir); dir != null; dir = dir.Parent)
             {
+                // Public mirror layout first (redb.SQLite at the top level), then the development repository layout (redb.DB/src).
                 var devCandidate = Path.Combine(dir.FullName, "redb.SQLite", "native", "build", lib);
+                if (!File.Exists(devCandidate))
+                    devCandidate = Path.Combine(dir.FullName, "redb.DB", "src", "redb.SQLite", "native", "build", lib);
                 if (File.Exists(devCandidate)) return devCandidate;
             }
 

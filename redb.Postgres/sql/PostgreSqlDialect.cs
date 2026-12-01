@@ -413,13 +413,13 @@ public class PostgreSqlDialect : ISqlDialect
     // ============================================================
 
     public string Schemes_SelectByName() =>
-        "SELECT _id, _name, _alias, _name_space, _structure_hash, _tags, _type FROM _schemes WHERE _name = $1";
+        "SELECT _id, _name, _alias, _name_space, _structure_hash, _tags, _renamed_from, _version, _type FROM _schemes WHERE _name = $1";
 
     public string Schemes_SelectById() =>
-        "SELECT _id, _name, _alias, _name_space, _structure_hash, _tags, _type FROM _schemes WHERE _id = $1";
+        "SELECT _id, _name, _alias, _name_space, _structure_hash, _tags, _renamed_from, _version, _type FROM _schemes WHERE _id = $1";
 
     public string Schemes_SelectAll() =>
-        "SELECT _id, _name, _alias, _name_space, _structure_hash, _tags, _type FROM _schemes";
+        "SELECT _id, _name, _alias, _name_space, _structure_hash, _tags, _renamed_from, _version, _type FROM _schemes";
 
     public string Schemes_Insert() =>
         "INSERT INTO _schemes (_id, _name, _alias, _type) VALUES ($1, $2, $3, $4)";
@@ -432,8 +432,14 @@ public class PostgreSqlDialect : ISqlDialect
     public string Schemes_UpdateHash() =>
         "UPDATE _schemes SET _structure_hash = $1 WHERE _id = $2";
 
-    public string Schemes_UpdateName() =>
-        "UPDATE _schemes SET _name = $1 WHERE _id = $2";
+    public string Schemes_UpdateVersion() =>
+        "UPDATE _schemes SET _version = $1 WHERE _id = $2 AND COALESCE(_version, 0) < $1";
+
+    public string Schemes_Rename() =>
+        "UPDATE _schemes SET _name = $1, _renamed_from = $2 WHERE _id = $3";
+
+    public string Schemes_SelectRenamed() =>
+        "SELECT _id, _name, _renamed_from FROM _schemes WHERE _renamed_from IS NOT NULL";
 
     public string Schemes_UpdateAlias() =>
         "UPDATE _schemes SET _alias = $1 WHERE _id = $2";
@@ -465,7 +471,7 @@ public class PostgreSqlDialect : ISqlDialect
         SELECT _id, _id_parent, _id_scheme, _id_override, _id_type, _id_list,
                _name, _alias, _order, _readonly, _allow_not_null,
                _collection_type, _key_type, _is_compress, _store_null,
-               _unique, _unique_version, _unique_scope, _lazy, _tags,
+               _unique, _unique_version, _unique_scope, _lazy, _tags, _renamed_from,
                _default_value, _default_editor
         FROM _structures WHERE _id_scheme = $1
         """;
@@ -514,6 +520,9 @@ public class PostgreSqlDialect : ISqlDialect
     public string Structures_UpdateTags() =>
         "UPDATE _structures SET _tags = $1 WHERE _id = $2";
 
+    public string Structures_Rename() =>
+        "UPDATE _structures SET _name = $1, _renamed_from = $2 WHERE _id = $3";
+
     public string Schemes_UpdateTags() =>
         "UPDATE _schemes SET _tags = $1 WHERE _id = $2";
 
@@ -522,7 +531,7 @@ public class PostgreSqlDialect : ISqlDialect
         SELECT _id, _id_parent, _id_scheme, _id_override, _id_type, _id_list,
                _name, _alias, _order, _readonly, _allow_not_null,
                _collection_type, _key_type, _is_compress, _store_null,
-               _unique, _unique_version, _unique_scope, _lazy, _tags,
+               _unique, _unique_version, _unique_scope, _lazy, _tags, _renamed_from,
                _default_value, _default_editor
         FROM _structures WHERE _id = $1
         """;
@@ -749,9 +758,6 @@ public class PostgreSqlDialect : ISqlDialect
     // === TREE SQL ===
     // ============================================================
 
-    public string Tree_GetObjectJson() =>
-        "SELECT get_object_json($1, $2)";
-
     public string Tree_SelectChildrenJson() =>
         """
         SELECT json_data
@@ -772,9 +778,6 @@ public class PostgreSqlDialect : ISqlDialect
         WHERE o._id_parent = $1
         ORDER BY o._name, o._id
         """;
-
-    public string Tree_SelectChildrenIds() =>
-        "SELECT o._id FROM _objects o WHERE o._id_parent = $1 ORDER BY o._name, o._id";
 
     public string Tree_SelectSchemeAndJson() =>
         "SELECT _id_scheme as SchemeId, get_object_json(_id, 1)::text as JsonData FROM _objects WHERE _id = $1";
@@ -811,9 +814,6 @@ public class PostgreSqlDialect : ISqlDialect
 
     public string Tree_ObjectExists() =>
         "SELECT _id FROM _objects WHERE _id = $1 LIMIT 1";
-
-    public string Tree_SelectParentId() =>
-        "SELECT _id_parent FROM _objects WHERE _id = $1";
 
     public string Tree_UpdateParent() =>
         // _hash = NULL: the parent is part of the object hash and this update bypasses the save
@@ -1011,7 +1011,7 @@ public class PostgreSqlDialect : ISqlDialect
         "SELECT _id as Id FROM _objects WHERE _id = ANY($1)";
 
     public string ObjectStorage_SelectExistingCreateDates() =>
-        "SELECT _id as Id, _date_create as DateCreate FROM _objects WHERE _id = ANY($1)";
+        "SELECT o._id as Id, o._date_create as DateCreate, s._structure_hash as SchemeHash FROM _objects o JOIN _schemes s ON s._id = o._id_scheme WHERE o._id = ANY($1)";
 
     public string ObjectStorage_SelectIdHashPairs() =>
         "SELECT _id as Id, _hash as Hash FROM _objects WHERE _id = ANY($1)";
@@ -1169,6 +1169,27 @@ public class PostgreSqlDialect : ISqlDialect
 
     public string Maintenance_SelectIndexStatsNoSize() => Maintenance_SelectIndexStats();
 
+    // The index check: the indexes of the redb tables of the current schema. A key column is written by
+    // pg_get_indexdef(index, n, true), which gives the column name or the expression; columns past indnkeyatts are the
+    // INCLUDE list. indisvalid is false for an interrupted CREATE INDEX CONCURRENTLY.
+    public string? Schema_SelectIndexShapes() =>
+        """
+        SELECT ic.relname                                   AS "Name",
+               t.relname                                    AS "Table",
+               x.indisunique                                AS "IsUnique",
+               (SELECT string_agg(pg_get_indexdef(x.indexrelid, k.n, true), ',' ORDER BY k.n)
+                  FROM generate_series(1, x.indnkeyatts) AS k(n))               AS "KeyColumnsCsv",
+               (SELECT string_agg(pg_get_indexdef(x.indexrelid, k.n, true), ',' ORDER BY k.n)
+                  FROM generate_series(x.indnkeyatts + 1, x.indnatts) AS k(n))   AS "IncludedColumnsCsv",
+               x.indisvalid                                 AS "IsValid"
+        FROM pg_index x
+        JOIN pg_class ic ON ic.oid = x.indexrelid
+        JOIN pg_class t  ON t.oid  = x.indrelid
+        JOIN pg_namespace n ON n.oid = t.relnamespace
+        WHERE n.nspname = current_schema() AND t.relname LIKE '\_%'
+          AND NOT EXISTS (SELECT 1 FROM pg_constraint con WHERE con.conindid = x.indexrelid AND con.contype IN ('p', 'u', 'x'))
+        """;
+
     // ============================================================
     // === VALIDATION SQL ===
     // ============================================================
@@ -1216,134 +1237,27 @@ public class PostgreSqlDialect : ISqlDialect
     // === QUERY PROVIDER SQL ===
     // ============================================================
 
-    public string Query_SearchObjectsFunction() =>
-        throw new NotSupportedException(LegacyPgRemovedMsg + " (search_objects_with_facets)");
-
-    public string Query_SearchObjectsBaseFunction() =>
-        throw new NotSupportedException(LegacyPgRemovedMsg + " (search_objects_with_facets_base)");
-
-    public string Query_SearchObjectsProjectionByPathsFunction() =>
-        throw new NotSupportedException(LegacyPgRemovedMsg + " (search_objects_with_projection_by_paths)");
-
-    public string Query_SearchObjectsProjectionByIdsFunction() =>
-        throw new NotSupportedException(LegacyPgRemovedMsg + " (search_objects_with_projection_by_ids)");
-
-    public string Query_SearchTreeObjectsFunction() =>
-        throw new NotSupportedException(LegacyPgRemovedMsg + " (search_tree_objects_with_facets)");
-
-    public string Query_SearchTreeObjectsBaseFunction() =>
-        throw new NotSupportedException(LegacyPgRemovedMsg + " (search_tree_objects_with_facets_base)");
-
-    public string Query_CountTemplate() =>
-        "SELECT ({0}($1, $2::jsonb, NULL, NULL, NULL, $3))->>'total_count'";
-
-    public string Query_SearchTemplate() =>
-        "SELECT {0}($1, $2::jsonb, $3, $4, $5::jsonb, $6) as result";
-
-    public string Query_SearchWithDistinctTemplate() =>
-        "SELECT {0}($1, $2::jsonb, $3, $4, $5::jsonb, $6, $7) as result";
-
-    public string Query_SearchFullTemplate() =>
-        "SELECT {0}($1, $2::jsonb, $3, $4, $5::jsonb, $6, $7, $8) as result";
-
-    public string Query_JsonCast() => "::jsonb";
-
-    public string Query_TextArrayCast() => "::text[]";
-
-    public string Query_BigintArrayCast() => "::bigint[]";
-
-    public string Query_ProjectionByPathsTemplate() =>
-        throw new NotSupportedException(LegacyPgRemovedMsg + " (projection_by_paths template)");
-
-    public string Query_ProjectionByIdsTemplate(string structureIdsArray) =>
-        throw new NotSupportedException(LegacyPgRemovedMsg + " (projection_by_ids template)");
-
     public string Query_CheckPermissionSql() =>
         "SELECT EXISTS(SELECT 1 FROM get_user_permissions_for_object($1, $2) WHERE can_select = true) as has_permission";
-
-    // --------------------------------------------------------
-    // Legacy aggregate/window/grouped SQL — DEPRECATED for Postgres.
-    // PG free path is fully PVT (see PostgresQueryProvider.Aggregation.cs /
-    // .Grouping.cs / .Window.cs / .GroupedWindow.cs which override base methods
-    // and call pvt_build_aggregate_sql / pvt_build_groupby_sql /
-    // pvt_build_array_groupby_sql / pvt_build_window_sql).
-    // Throwing here makes any regression on PG immediately visible in tests.
-    // MSSql still uses its own MsSqlDialect implementations.
-    // --------------------------------------------------------
-    private const string LegacyPgRemovedMsg =
-        "Legacy PostgreSQL SQL path is removed. PG provider must use the v2-pvt pipeline.";
-
-    public string Query_AggregateBatchPreviewSql() =>
-        throw new NotSupportedException(LegacyPgRemovedMsg + " (aggregate_batch_preview)");
-
-    public string Query_AggregateFieldSql() =>
-        throw new NotSupportedException(LegacyPgRemovedMsg + " (aggregate_field)");
 
     public string Query_SqlPreviewTemplate() =>
         "SELECT {0}($1, $2::jsonb, $3, $4, $5::jsonb, $6, $7) as sql_preview";
 
-    public string Query_AggregateBatchSql() =>
-        throw new NotSupportedException(LegacyPgRemovedMsg + " (aggregate_batch)");
-
     /// <summary>
-    /// Simple search for Delete operations - LEGACY. PG must migrate to PVT pipeline.
+    /// PostgreSQL: the descendants of the given objects down to depthLimit levels below them.
     /// </summary>
-    public string Query_SearchObjectsSimpleSql() =>
-        throw new NotSupportedException(LegacyPgRemovedMsg + " (search_objects_simple)");
-
-    public string Query_AggregateGroupedSql() =>
-        throw new NotSupportedException(LegacyPgRemovedMsg + " (aggregate_grouped)");
-
-    public string Query_WindowSql() =>
-        throw new NotSupportedException(LegacyPgRemovedMsg + " (query_with_window)");
-
-    public string Query_TreeCountNormalSql(string functionName) =>
-        $"SELECT (result->>'total_count')::int FROM {functionName}($1, $2::jsonb, 1, 0, NULL::jsonb, $3) as result";
-
-    public string Query_TreeSearchNormalSql(string functionName) =>
-        $"SELECT result->>'objects' FROM {functionName}($1, $2::jsonb, $3, $4, $5::jsonb, $6) as result";
-
-    /// <summary>
-    /// Tree search with parent_ids array (8 params).
-    /// </summary>
-    public string Query_TreeSearchWithParentIdsSql(string functionName) =>
-        $"SELECT result->>'objects' FROM {functionName}($1, $2, $3::jsonb, $4, $5, $6::jsonb, $7, $8) as result";
-
-    /// <summary>
-    /// HasAncestor with tree function (8 params).
-    /// </summary>
-    public string Query_HasAncestorTreeSql(string functionName) =>
-        $@"WITH search_result AS (
-            SELECT result->>'objects' as objects_json
-            FROM {functionName}($1, $2, $3::jsonb, NULL, 0, NULL::jsonb, $4, 10) as result
+    public string Query_GetDescendantIdsFromAncestorsSql(string idsString, int depthLimit) =>
+        $@"WITH RECURSIVE descendants AS (
+            SELECT _id, 1 as level
+            FROM _objects
+            WHERE _id_parent IN ({idsString})
+            UNION ALL
+            SELECT o._id, d.level + 1
+            FROM _objects o
+            INNER JOIN descendants d ON o._id_parent = d._id
+            WHERE d.level < {depthLimit}
         )
-        SELECT jsonb_array_elements(objects_json::jsonb)->>'id' as ""Value""
-        FROM search_result
-        WHERE objects_json IS NOT NULL AND objects_json != 'null'";
-
-    /// <summary>
-    /// HasAncestor with normal function (6 params).
-    /// </summary>
-    public string Query_HasAncestorNormalSql(string functionName) =>
-        $@"WITH search_result AS (
-            SELECT result->>'objects' as objects_json
-            FROM {functionName}($1, $2::jsonb, NULL, 0, NULL::jsonb, 10) as result
-        )
-        SELECT jsonb_array_elements(objects_json::jsonb)->>'id' as ""Value""
-        FROM search_result
-        WHERE objects_json IS NOT NULL AND objects_json != 'null'";
-
-    /// <summary>
-    /// HasDescendant with normal function (6 params).
-    /// </summary>
-    public string Query_HasDescendantSql(string functionName) =>
-        $@"WITH search_result AS (
-            SELECT result->>'objects' as objects_json
-            FROM {functionName}($1, $2::jsonb, NULL, 0, NULL::jsonb, 10) as result
-        )
-        SELECT jsonb_array_elements(objects_json::jsonb)->>'id' as ""Value""
-        FROM search_result
-        WHERE objects_json IS NOT NULL AND objects_json != 'null'";
+        SELECT DISTINCT _id FROM descendants";
 
     /// <summary>
     /// PostgreSQL: WITH RECURSIVE for traversing ancestors.
@@ -1362,12 +1276,6 @@ public class PostgreSqlDialect : ISqlDialect
         SELECT DISTINCT _id FROM ancestors WHERE _id_parent IS NULL OR level > 0";
 
     /// <summary>
-    /// PostgreSQL: extract total_count from tree function result.
-    /// </summary>
-    public string Query_TreeCountWithParentIdsSql(string functionName) =>
-        $"SELECT (result->>'total_count')::int as \"Value\" FROM {functionName}($1, $2, $3::jsonb, 1, 0, NULL::jsonb, $4, $5) as result";
-
-    /// <summary>
     /// PostgreSQL: Load objects by IDs as JSON using get_object_json function.
     /// </summary>
     public string Query_LoadObjectsByIdsSql(string idsString, int maxDepth) =>
@@ -1383,8 +1291,6 @@ public class PostgreSqlDialect : ISqlDialect
     // ============================================================
 
     public string Query_SqlPreviewFunction() => "get_search_sql_preview";
-
-    public string Query_TreeSqlPreviewFunction() => "get_search_tree_sql_preview";
 
     public string Query_TreeSqlPreviewBaseFunction() => "get_search_tree_sql_preview_base";
 
@@ -1463,19 +1369,19 @@ public class PostgreSqlDialect : ISqlDialect
         ORDER BY sub._ord
         """;
 
-    public string? Query_WrapPvtWithObjectJson(string innerSql, int maxDepth) =>
-        $"SELECT get_object_json(t._id, {maxDepth})::text AS \"Value\" FROM ({innerSql}) t";
-
     public string? Query_WrapPvtWithCount(string innerSql) =>
         $"SELECT count(*)::bigint AS \"Value\" FROM ({innerSql}) t";
 
     public string? Query_WrapPvtWithExists(string innerSql) =>
         $"SELECT EXISTS ({innerSql}) AS \"Value\"";
 
+    public string? Query_WrapPvtWithIds(string innerSql) =>
+        $"SELECT t._id FROM (\n{innerSql}\n) t";
+
     public string? Query_PvtModuleVersionFunction() => "pvt_module_version";
 
     // Bump together with the literal in redb.Postgres/sql/v2-pvt/99_module_version.sql.
-    public string? Query_PvtRequiredVersion() => "0.7.23.2";
+    public string? Query_PvtRequiredVersion() => "0.7.33";
 
     // Created next to pvt_module_version() in 99_module_version.sql.
     public string? Query_PvtModuleCompatFunction() => "pvt_module_compat";

@@ -12,57 +12,15 @@ namespace redb.Core.Query.Base;
 public abstract partial class QueryProviderBase
 {
     /// <summary>
-    /// Performs GroupBy aggregation via the aggregate_grouped SQL function
+    /// GroupBy aggregation with a facet-JSON filter, built by the provider through its v2-pvt module. The base asked
+    /// the legacy aggregate_grouped function, which no shipped dialect has.
     /// </summary>
-    public virtual async Task<JsonDocument?> ExecuteGroupedAggregateAsync(
+    public abstract Task<JsonDocument?> ExecuteGroupedAggregateAsync(
         long schemeId,
         IEnumerable<GroupFieldRequest> groupFields,
         IEnumerable<AggregateRequest> aggregations,
         string? filterJson = null,
-        string? havingJson = null, CancellationToken cancellationToken = default)
-    {
-        if (!string.IsNullOrEmpty(havingJson))
-        {
-            // The legacy aggregate_grouped SQL function has no HAVING contract; PVT-capable
-            // dialects override this method and consume the JSON shape there. When this base
-            // implementation is reached with a HAVING predicate the caller is using a backend
-            // that has not yet been wired for it, so we refuse loudly.
-            throw new NotSupportedException(
-                "HAVING is not supported by the legacy aggregate_grouped SQL function. " +
-                "Use a PVT-capable provider (PostgreSQL) or the Pro builder.");
-        }
-        // Form JSON for group_fields
-        // CRITICAL: Adding the "0$:" prefix for base RedbObject fields!
-        var groupFieldsJson = JsonSerializer.Serialize(
-            groupFields.Select(g => new {
-                field = g.IsBaseField ? $"0$:{g.FieldPath}" : g.FieldPath,
-                alias = g.Alias
-            }));
-
-        // Form JSON for aggregations (AVERAGE -> AVG for PostgreSQL)
-        var aggregationsJson = JsonSerializer.Serialize(
-            aggregations.Select(a => new {
-                field = a.FieldPath,
-                func = a.Function switch
-                {
-                    AggregateFunction.Average => "AVG",
-                    _ => a.Function.ToString().ToUpper()
-                },
-                alias = a.Alias
-            }));
-
-        _logger?.LogDebug("GroupBy: groupFields={GroupFields}, aggregations={Aggregations}", groupFieldsJson, aggregationsJson);
-
-        var result = await _context.QueryFirstOrDefaultAsync<GroupedResult>(_sql.Query_AggregateGroupedSql(), new object[] { schemeId,
-                groupFieldsJson,
-                aggregationsJson,
-                filterJson ?? "null" }, cancellationToken);
-
-        if (result?.result == null)
-            return null;
-
-        return JsonDocument.Parse(result.result);
-    }
+        string? havingJson = null, CancellationToken cancellationToken = default);
 
     /// <summary>
     /// Performs GroupBy aggregation with FilterExpression (Pro version).
@@ -78,11 +36,6 @@ public abstract partial class QueryProviderBase
         // Free version fallback: convert FilterExpression to facet-JSON
         var filterJson = filter != null ? _facetBuilder.BuildFacetFilters(filter) : null;
         return await ExecuteGroupedAggregateAsync(schemeId, groupFields, aggregations, filterJson, havingJson);
-    }
-
-    private class GroupedResult
-    {
-        public string? result { get; set; }
     }
 
     /// <summary>

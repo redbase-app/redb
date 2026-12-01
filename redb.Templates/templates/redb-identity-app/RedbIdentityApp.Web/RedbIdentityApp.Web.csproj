@@ -3,7 +3,11 @@
   <!-- The web server: Blazor (Interactive Server), the backend-for-frontend. Users sign in at redb.Identity
        with OpenID Connect (code flow with PKCE); the browser holds only this server's session cookie, and
        the tokens stay on the server (Auth/UserTokenStore.cs). The module's API is called with the user's
-       access token. -->
+       access token. It runs in its own process, so it takes the framework chosen at `dotnet new`. -->
+
+  <PropertyGroup>
+    <TargetFramework>$(WebTargetFramework)</TargetFramework>
+  </PropertyGroup>
 
   <ItemGroup>
     <ProjectReference Include="..\RedbIdentityApp.Contracts\RedbIdentityApp.Contracts.csproj" />

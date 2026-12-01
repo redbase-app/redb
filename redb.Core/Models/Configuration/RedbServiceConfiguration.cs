@@ -1,3 +1,4 @@
+#pragma warning disable CS0618 // implements or uses the deprecated object permissions and roles (RedbDeprecation)
 using System;
 using System.Security.Cryptography;
 using System.Text;
@@ -46,21 +47,26 @@ namespace redb.Core.Models.Configuration
         /// <summary>
         /// Check permissions by default when loading objects.
         /// </summary>
+        [Obsolete(RedbDeprecation.PermissionsAndRoles)]
         public bool DefaultCheckPermissionsOnLoad { get; set; } = false;
 
         /// <summary>
         /// Check permissions by default when saving objects.
         /// </summary>
+        [Obsolete(RedbDeprecation.PermissionsAndRoles)]
         public bool DefaultCheckPermissionsOnSave { get; set; } = false;
 
         /// <summary>
         /// Check permissions by default when deleting objects.
         /// </summary>
+        [Obsolete(RedbDeprecation.PermissionsAndRoles)]
         public bool DefaultCheckPermissionsOnDelete { get; set; } = true;
 
         /// <summary>
-        /// Check permissions by default when executing queries.
+        /// Check permissions by default when executing queries. Read by the free providers only, which filter the loaded
+        /// page row by row; the queries of redb Pro are not filtered by permissions.
         /// </summary>
+        [Obsolete(RedbDeprecation.PermissionsAndRoles)]
         public bool DefaultCheckPermissionsOnQuery { get; set; } = false;
 
         // === SCHEME SETTINGS ===
@@ -69,6 +75,15 @@ namespace redb.Core.Models.Configuration
         /// Strictly delete extra fields when synchronizing schemes by default.
         /// </summary>
         public bool DefaultStrictDeleteExtra { get; set; } = true;
+
+        /// <summary>
+        /// Lets the sync delete a structure or change its type for a Props class of the same version as the one the
+        /// database recorded (<see cref="Attributes.RedbSchemeAttribute.Version"/>). Off by default: such a class adds
+        /// what it lacks, leaves the rest and warns, so only a class of a higher version takes data away. On in the
+        /// Development profile, where a programmer changes a type on a local database without raising the version;
+        /// without it the type would not be migrated and the property would read and write the wrong column.
+        /// </summary>
+        public bool DefaultDestructiveSyncAtEqualVersion { get; set; }
 
         /// <summary>
         /// Automatically synchronize schemes when saving objects.
@@ -121,14 +136,24 @@ namespace redb.Core.Models.Configuration
         // === PERFORMANCE SETTINGS ===
 
         /// <summary>
-        /// Enable the PVT prefilter: a cutting step that narrows the object set BEFORE the
-        /// pivot aggregate runs, so a selective filter stops costing a full scheme scan.
-        /// The prefilter is a superset and never changes results; when the planner cannot
-        /// analyse a filter it emits nothing and behaviour is identical to disabled.
-        /// Pro only; implemented by all three Pro providers - PostgreSQL, SQL Server and SQLite. How
-        /// much it saves depends on the engine and the predicate (see docs/PVT_PREFILTER_PLAN.md).
-        /// Also selects the streams query form where it applies. Default is true; set it to false to
-        /// get the aggregate form only.
+        /// The query planner (Pro, all three providers: PostgreSQL, SQL Server, SQLite). On by default.
+        /// <para>
+        /// Where it applies, a query is read in the streams form: the objects of the scheme drive the
+        /// statement and every Props field is a join of its own to its rows of <c>_values</c>, with no
+        /// GROUP BY. The filter, the ordering and the page, a count, an existence check, aggregates,
+        /// GroupBy and windows run in that one statement, so a page or a count does not pivot every
+        /// object of the scheme first.
+        /// </para>
+        /// <para>
+        /// A field of a nested class is one value row per object and reads through the streams form.
+        /// The aggregate pivot remains for array element forms (<c>field[]</c>, <c>field[0]</c>,
+        /// aggregates over elements), classes inside arrays, the first step of WhereHasAncestor and
+        /// WhereHasDescendant, and tree-window fields that are arrays. There the planner may narrow
+        /// the object set before the aggregate. It only ever narrows to a superset: results never
+        /// change, and a filter it cannot analyse runs as without it.
+        /// </para>
+        /// <para>Set it to false to read every query in the aggregate pivot form. For one block of code, without touching
+        /// concurrent requests: <c>using (redb.WithQueryPlanner(false)) { ... }</c> (<see cref="IRedbService.WithQueryPlanner"/>).</para>
         /// </summary>
         public bool EnablePvtPrefilter { get; set; } = true;
 
@@ -296,6 +321,27 @@ namespace redb.Core.Models.Configuration
         public int MaintenanceAnalysisLimit { get; set; } = 1000;
 
         /// <summary>
+        /// SQLite: keep the planner statistics of the file at start-up. A file with no statistics for <c>_objects</c>
+        /// and <c>_values</c> and at least 10 000 value rows is analyzed once, bounded by
+        /// <see cref="MaintenanceAnalysisLimit"/>; a file that has statistics gets <c>PRAGMA optimize</c>, which analyzes
+        /// again only the tables whose row count changed a lot since. Without statistics SQLite costs every index lookup
+        /// at a few rows and may drive a large table where a small set should drive it.
+        /// A file that cannot be written (read-only, or locked by another process) is left as it is with a Warning.
+        /// PostgreSQL and SQL Server ignore it. Default: true.
+        /// </summary>
+        public bool KeepSqlitePlannerStatistics { get; set; } = true;
+
+        /// <summary>
+        /// At start-up, compare the indexes of the database with those of the base schema and of the Pro modules in use,
+        /// and log one Warning naming every index that is missing, INVALID or defined otherwise
+        /// (<see cref="IRedbService.CheckBaseIndexesAsync"/> gives the full report). Nothing is created at start-up: an
+        /// operator may have dropped an index on purpose; <see cref="IRedbService.RepairBaseIndexesAsync"/> or
+        /// <c>redb indexes repair</c> builds the missing ones. One catalog read. Turn it off where indexes were dropped
+        /// on purpose and the line is noise. Default: true.
+        /// </summary>
+        public bool CheckBaseIndexesOnStart { get; set; } = true;
+
+        /// <summary>
         /// Maximum number of objects in Props cache.
         /// On overflow the least recently used tenth is evicted at once; a working set above the limit
         /// is logged as a warning
@@ -430,9 +476,6 @@ namespace redb.Core.Models.Configuration
 
         // === METADATA CACHING SETTINGS (NEW) ===
 
-        /// <summary>
-        /// Extended metadata caching configuration.
-        /// </summary>
         //public MetadataCacheConfiguration MetadataCache { get; set; } = new();
 
         // === VALIDATION SETTINGS ===
@@ -517,6 +560,7 @@ namespace redb.Core.Models.Configuration
             DefaultCheckPermissionsOnDelete = source.DefaultCheckPermissionsOnDelete;
             DefaultCheckPermissionsOnQuery = source.DefaultCheckPermissionsOnQuery;
             DefaultStrictDeleteExtra = source.DefaultStrictDeleteExtra;
+            DefaultDestructiveSyncAtEqualVersion = source.DefaultDestructiveSyncAtEqualVersion;
             AutoSyncSchemesOnSave = source.AutoSyncSchemesOnSave;
             DefaultLoadDepth = source.DefaultLoadDepth;
             DefaultMaxTreeDepth = source.DefaultMaxTreeDepth;
@@ -532,6 +576,8 @@ namespace redb.Core.Models.Configuration
             EnablePropsCache = source.EnablePropsCache;
             PreloadListItemLinkedObjects = source.PreloadListItemLinkedObjects;
             MaintenanceAnalysisLimit = source.MaintenanceAnalysisLimit;
+            KeepSqlitePlannerStatistics = source.KeepSqlitePlannerStatistics;
+            CheckBaseIndexesOnStart = source.CheckBaseIndexesOnStart;
             PropsCacheMaxSize = source.PropsCacheMaxSize;
             PropsCacheTtl = source.PropsCacheTtl;
             SkipHashValidationOnCacheCheck = source.SkipHashValidationOnCacheCheck;

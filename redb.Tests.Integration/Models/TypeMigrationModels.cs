@@ -16,7 +16,7 @@ namespace redb.Tests.Integration.Models;
 /// Target of the supported case: values are staged as Boolean and the property asks for <c>int</c>,
 /// which every provider can convert.
 /// </summary>
-[RedbScheme("Миграция типа: поддержанная", Name = "type_migration_supported")]
+[RedbScheme("Миграция типа: поддержанная", Name = "type_migration_supported", Version = 1)]
 public class TypeMigrationIntProps
 {
     /// <summary>The property whose type changes. Staged as Boolean, declared here as int.</summary>
@@ -30,7 +30,7 @@ public class TypeMigrationIntProps
 /// Target of the unsupported case: Boolean to Guid is in no provider's conversion matrix, so the
 /// migration must refuse and synchronisation must stop.
 /// </summary>
-[RedbScheme("Миграция типа: неподдержанная", Name = "type_migration_unsupported")]
+[RedbScheme("Миграция типа: неподдержанная", Name = "type_migration_unsupported", Version = 1)]
 public class TypeMigrationGuidProps
 {
     public Guid Flag { get; set; }
@@ -42,7 +42,7 @@ public class TypeMigrationGuidProps
 /// Same storage column on both sides (Int and Long both live in <c>_Long</c>): the type changes, the
 /// values do not move, and nothing may be lost.
 /// </summary>
-[RedbScheme("Миграция типа: та же колонка", Name = "type_migration_samecolumn")]
+[RedbScheme("Миграция типа: та же колонка", Name = "type_migration_samecolumn", Version = 1)]
 public class TypeMigrationLongProps
 {
     public long Flag { get; set; }
@@ -55,7 +55,7 @@ public class TypeMigrationLongProps
 /// to NULL for an unrecognised token while the same statement cleared the source column, and the row
 /// was counted as a success.
 /// </summary>
-[RedbScheme("Миграция типа: булева из текста", Name = "type_migration_bool_from_text")]
+[RedbScheme("Миграция типа: булева из текста", Name = "type_migration_bool_from_text", Version = 1)]
 public class TypeMigrationBoolProps
 {
     public bool Flag { get; set; }
@@ -67,7 +67,7 @@ public class TypeMigrationBoolProps
 /// Text source with rows that cannot be read as a number: the convertible ones move, the rest stay,
 /// and the partial result is a failure — synchronisation stops rather than stranding either group.
 /// </summary>
-[RedbScheme("Миграция типа: частичная", Name = "type_migration_partial")]
+[RedbScheme("Миграция типа: частичная", Name = "type_migration_partial", Version = 1)]
 public class TypeMigrationPartialProps
 {
     public long Flag { get; set; }

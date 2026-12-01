@@ -447,7 +447,7 @@ public sealed class ExportService
         var filter = schemeIds?.Length > 0
             ? $"WHERE _id IN ({string.Join(",", schemeIds)})"
             : "";
-        cmd.CommandText = $"SELECT _id, _id_parent, _name, _alias, _name_space, _structure_hash, _type, _tags FROM _schemes {filter} ORDER BY _id";
+        cmd.CommandText = $"SELECT _id, _id_parent, _name, _alias, _name_space, _structure_hash, _type, _tags, _renamed_from FROM _schemes {filter} ORDER BY _id";
 
         await using var reader = await cmd.ExecuteReaderAsync(ct);
         while (await reader.ReadAsync(ct))
@@ -461,7 +461,8 @@ public sealed class ExportService
                 NameSpace = reader.IsDBNull(4) ? null : reader.GetString(4),
                 StructureHash = reader.IsDBNull(5) ? null : _provider.GuidFromDb(reader.GetValue(5)),
                 SchemeType = reader.GetInt64(6),
-                Tags = reader.IsDBNull(7) ? null : reader.GetString(7)
+                Tags = reader.IsDBNull(7) ? null : reader.GetString(7),
+                RenamedFrom = reader.IsDBNull(8) ? null : reader.GetString(8)
             };
             await writer.WriteLineAsync(JsonSerializer.Serialize<ExportRecord>(record, JsonOptions));
             _schemesCount++;
@@ -483,7 +484,7 @@ public sealed class ExportService
                    _name, _alias, _order, _readonly, _allow_not_null,
                    _collection_type, _key_type, _is_compress, _store_null,
                    _default_value, _default_editor,
-                   _unique, _unique_version, _lazy, _unique_scope, _tags
+                   _unique, _unique_version, _lazy, _unique_scope, _tags, _renamed_from
             FROM _structures {filter} ORDER BY _id";
 
         await using var reader = await cmd.ExecuteReaderAsync(ct);
@@ -512,7 +513,8 @@ public sealed class ExportService
                 UniqueVersion = reader.IsDBNull(18) ? null : reader.GetInt64(18),
                 Lazy = reader.IsDBNull(19) ? null : reader.GetBoolean(19),
                 UniqueScope = reader.IsDBNull(20) ? null : reader.GetInt64(20),
-                Tags = reader.IsDBNull(21) ? null : reader.GetString(21)
+                Tags = reader.IsDBNull(21) ? null : reader.GetString(21),
+                RenamedFrom = reader.IsDBNull(22) ? null : reader.GetString(22)
             };
             await writer.WriteLineAsync(JsonSerializer.Serialize<ExportRecord>(record, JsonOptions));
             _structuresCount++;

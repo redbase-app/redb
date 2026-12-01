@@ -285,8 +285,10 @@ BEGIN
             IF v_alias IS NULL OR v_alias = '' THEN
                 RAISE EXCEPTION 'pvt_build_array_groupby_sql: order entry missing "field"';
             END IF;
+            -- Null first ascending, last descending, as LINQ and the other engines (v0.7.28; PostgreSQL's own
+            -- order is the opposite). The keys are outputs of the grouping: no index reads them in order.
             v_ord_parts := v_ord_parts || (quote_ident(v_alias) ||
-                CASE WHEN COALESCE((v_entry->>'asc')::boolean, true) THEN '' ELSE ' DESC' END);
+                CASE WHEN COALESCE((v_entry->>'asc')::boolean, true) THEN ' ASC NULLS FIRST' ELSE ' DESC NULLS LAST' END);
         END LOOP;
         v_paging := E'\nORDER BY ' || array_to_string(v_ord_parts, ', ');
     END IF;

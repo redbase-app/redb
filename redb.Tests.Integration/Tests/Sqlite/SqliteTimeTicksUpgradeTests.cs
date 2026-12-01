@@ -10,7 +10,7 @@ using redb.Tests.Integration.Fixtures;
 namespace redb.Tests.Integration.Tests.Sqlite;
 
 /// <summary>
-/// Schema step 13 of <c>ApplySchemaUpgradesAsync</c> in 4.7.5: a file of schema version 12 says String for TimeOnly and TimeSpan in
+/// Schema step 15 of <c>ApplySchemaUpgradesAsync</c>: a file of schema version 14 says String for TimeOnly and TimeSpan in
 /// _types and in the metadata cache; reopened, both say Long, so the file writes their Ticks. Staged the way the other
 /// upgrade tests stage it: create a current file, put the old rows back, stamp version 14, reopen.
 /// </summary>
@@ -42,7 +42,7 @@ public class SqliteTimeTicksUpgradeTests : IDisposable
 
             await ctx.ExecuteAsync($"UPDATE _types SET _db_type = 'String' WHERE _id IN {Ids}");
             await ctx.ExecuteAsync($"UPDATE _scheme_metadata_cache SET db_type = 'String' WHERE _type_id IN {Ids}");
-            await ctx.ExecuteAsync("PRAGMA user_version = 12");
+            await ctx.ExecuteAsync("PRAGMA user_version = 14");
         }
 
         await using (var sp = BuildServices())
@@ -50,10 +50,11 @@ public class SqliteTimeTicksUpgradeTests : IDisposable
             await sp.GetRequiredService<IRedbService>().InitializeAsync();
             var ctx = sp.GetRequiredService<IRedbContext>();
             (await ctx.ExecuteScalarAsync<long>($"SELECT COUNT(*) FROM _types WHERE _id IN {Ids} AND _db_type = 'Long'"))
-                .Should().Be(2, "step 13 sets Long for TimeOnly and TimeSpan");
+                .Should().Be(2, "step 15 sets Long for TimeOnly and TimeSpan");
             (await ctx.ExecuteScalarAsync<long>($"SELECT COUNT(*) FROM _scheme_metadata_cache WHERE _type_id IN {Ids} AND db_type <> 'Long'"))
                 .Should().Be(0, "and the copy in the metadata cache");
-            (await ctx.ExecuteScalarAsync<long>("PRAGMA user_version")).Should().Be(13);
+            (await ctx.ExecuteScalarAsync<long>("PRAGMA user_version")).Should().Be(global::redb.SQLite.RedbService.SchemaVersion,
+                "the upgrade from 14 runs every later step and stamps the version of this build");
         }
     }
 

@@ -362,10 +362,8 @@ namespace redb.Core.Providers.Base
             "byte[]" => typeof(byte[]),
             "char" => typeof(char),
             "TimeSpan" => typeof(TimeSpan),
-#if NET6_0_OR_GREATER
             "DateOnly" => typeof(DateOnly),
             "TimeOnly" => typeof(TimeOnly),
-#endif
             "RedbObjectRow" => typeof(RedbObject<>),
             "_RListItem" => null,
             "Enum" => typeof(Enum),

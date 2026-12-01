@@ -189,6 +189,12 @@ public sealed class SchemeRecord : ExportRecord
 
     /// <summary>Free-form marker of the scheme ([RedbTags] or written by an extension); null when unset.</summary>
     public string? Tags { get; init; }
+
+    /// <summary>
+    /// Previous names of the scheme, oldest first, as the JSON array text of <c>_schemes._renamed_from</c>; null when
+    /// the scheme was never renamed, and in files written before the column existed.
+    /// </summary>
+    public string? RenamedFrom { get; init; }
 }
 
 /// <summary>
@@ -255,6 +261,12 @@ public sealed class StructureRecord : ExportRecord
 
     /// <summary>Free-form marker of the field ([RedbTags] or written by an extension); null when unset.</summary>
     public string? Tags { get; init; }
+
+    /// <summary>
+    /// Previous names of the field, oldest first, as the JSON array text of <c>_structures._renamed_from</c>; null
+    /// when the field was never renamed, and in files written before the column existed.
+    /// </summary>
+    public string? RenamedFrom { get; init; }
 
     /// <summary>Serialized default value.</summary>
     public byte[]? DefaultValue { get; init; }

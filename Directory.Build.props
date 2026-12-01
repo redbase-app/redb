@@ -1,11 +1,26 @@
 <Project>
   <PropertyGroup>
-    <Version>4.7.8</Version>
+    <Version>4.8.0</Version>
     <Authors>RedBase</Authors>
     <Company>RedBase</Company>
     <Copyright>Copyright (c) 2024-2026 RedBase</Copyright>
     <PackageProjectUrl>https://redbase.app</PackageProjectUrl>
     <RepositoryType>git</RepositoryType>
+    <!-- Repository root with a trailing slash. Projects use it for files at the root (README, licenses, redb.Licensing):
+         the core projects sit under redb.DB/src here and at the top level of the public redb mirror, so a fixed ..\
+         depth is wrong in one of the two layouts. -->
+    <RedbRepoRoot>$(MSBuildThisFileDirectory)</RedbRepoRoot>
+    <!-- Root of the redb database module: README, README-PRO, CHANGELOG and the guides live there. It is redb.DB/
+         in this repository and the repository root in the flat public redb mirror, which has no redb.DB folder. -->
+    <RedbDbRoot>$(MSBuildThisFileDirectory)redb.DB\</RedbDbRoot>
+    <RedbDbRoot Condition="!Exists('$(RedbDbRoot)')">$(MSBuildThisFileDirectory)</RedbDbRoot>
+    <RedbSiteRoot>$(MSBuildThisFileDirectory)redb.Site\</RedbSiteRoot>
+    <!-- Full public key (320 hex chars) of the Pro and licensing assemblies; public key token 8e6fea371ffeb38e. It is
+         a public key, not a secret. [InternalsVisibleTo] attributes name it, also in redb.Postgres and redb.MSSql, which
+         grant their Pro provider friend access. It stands here and not in Directory.Build.Pro.props because the public
+         redb mirror ships this file only: there the providers build from source and the Pro providers come from NuGet,
+         so an empty key would grant nothing to the signed packages. -->
+    <RedbProPublicKey>00240000048000009400000006020000002400005253413100040000010001003d0c6b552e047ad96e4b5f3f31429fe2b46bf822259ebcd5c99d589163312936e514015f67b7c0c4e76b24ef43342a7bc628a6b9306fd8cc495df080f7247753b55ff8472ae0d4fbe3b550534344707790ba032c208a91771c3277354897f39edeaea8cf8622f6e2a5d55b2935c0316f265a4a8051d1f3a49e00d2dcbfee79c9</RedbProPublicKey>
   </PropertyGroup>
   <!--
     Default to Apache-2.0 for OSS projects (any project NOT ending with .Pro

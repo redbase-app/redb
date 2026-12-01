@@ -46,6 +46,43 @@ namespace redb.Core.Attributes
         public string? Alias { get; set; }
 
         /// <summary>
+        /// Previous names of the schema, oldest first, so that the sync renames the stored schema instead of creating a
+        /// new one and leaving every object under the old one.
+        /// <para>
+        /// The sync looks the schema up by its name first; when it is not there, by these names, and renames the first
+        /// one found in place (the schema id, and with it every object and structure, stays). Use it when an explicit
+        /// <see cref="Name"/> changes (<c>RenamedFrom = ["orders"]</c>), or when a class without an explicit name is
+        /// renamed or moved to another namespace (its previous FullName). When the schema name and a previous one are
+        /// both stored, the sync stops with <see cref="Exceptions.RedbRenameConflictException"/>.
+        /// </para>
+        /// <para>
+        /// The previous names are kept in the database (<c>_schemes._renamed_from</c>): a node that still runs a class
+        /// with a previous name stops at its sync with <see cref="Exceptions.RedbRenameConflictException"/> instead of
+        /// creating the old schema again.
+        /// </para>
+        /// </summary>
+        public string[]? RenamedFrom { get; set; }
+
+        /// <summary>
+        /// The version of this Props class, raised by the programmer with a change that takes data away: a property
+        /// removed, or a property's type changed (and with a change inside a nested class of the scheme, which belongs
+        /// to it). A class without the attribute, or without this value, has version 0.
+        /// <para>
+        /// The sync records the version in the database (<c>_schemes._version</c>) and deletes a structure or
+        /// changes its type only for a class whose version is higher than the recorded one. A class of the same
+        /// version adds what it lacks and leaves the rest as it is, with a warning; a class of a lower version (an
+        /// older build of the application next to a newer one) changes nothing. So a node that still runs an older
+        /// build cannot take the fields or the types of a newer build away. The version recorded never goes down.
+        /// </para>
+        /// <para>
+        /// Adding a property needs no new version. <see cref="Models.Configuration.RedbServiceConfiguration.DefaultDestructiveSyncAtEqualVersion"/>
+        /// (on in the Development profile) lets a class of the same version delete and change too, for a local
+        /// database during development.
+        /// </para>
+        /// </summary>
+        public int Version { get; set; }
+
+        /// <summary>
         /// Parameterless constructor
         /// </summary>
         public RedbSchemeAttribute()
