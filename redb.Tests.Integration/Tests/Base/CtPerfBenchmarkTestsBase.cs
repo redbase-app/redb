@@ -6,7 +6,7 @@ using redb.Tests.Integration.Models;
 namespace redb.Tests.Integration.Tests.Base;
 
 /// <summary>
-/// CT performance benchmark harness (perf waves F1..F9, docs/V4/CT_DEEP_REVIEW_PERF.md).
+/// CT performance benchmark harness.
 /// No-op unless REDB_BENCH=1: results are wall-clock numbers, not assertions, so they must
 /// never run (or fail) in regular suites. Results are appended to the file named by
 /// REDB_BENCH_OUT (semicolon-separated: provider;scenario;ops;total_ms;ms_per_op).

@@ -19,8 +19,8 @@
 -- of an array of simple values. A func is COUNT, SUM, AVG, MIN or MAX; COUNT of '*' with a filter is
 -- the count of the elements that satisfy it.
 --
--- Shape (the same in the PostgreSQL module, the SQLite extension and the Pro builder;
--- docs/array-groupby/PLAN.md): the elements of the last array of the path are found by its
+-- Shape (the same in the PostgreSQL module, the SQLite extension and the Pro builder):
+-- the elements of the last array of the path are found by its
 -- structure; with a condition they are reached from the ids of the objects that satisfy it; every
 -- field is joined to its element (or to its class inside the element) by _array_parent_id with
 -- "_array_parent_id IS NOT NULL", which lets SQL Server read the filtered covering index

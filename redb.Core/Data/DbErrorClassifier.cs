@@ -65,6 +65,25 @@ public static class DbErrorClassifier
         Any(ex, pgState: s => s == "23505", mssqlNumber: n => n is 2601 or 2627, sqlite: c => c == 2067);
 
     /// <summary>
+    /// The primary key of <c>_objects</c> or <c>_values</c> rejected the row: an id given to a new row is already
+    /// taken. PostgreSQL 23505 and SQL Server 2627 name the key (<c>PK__objects</c>, <c>PK__values</c>); SQLite
+    /// reports extended code 1555 with the column (<c>_objects._id</c>, <c>_values._id</c>).
+    /// </summary>
+    internal static bool IsObjectOrValueKeyViolation(Exception ex)
+    {
+        if (Any(ex, pgState: s => s == "23505", mssqlNumber: n => n == 2627, sqlite: c => c == 1555))
+        {
+            var text = DescribeUniqueViolation(ex).ConstraintName;
+            return text != null
+                && (text.Contains("PK__objects", StringComparison.OrdinalIgnoreCase)
+                    || text.Contains("PK__values", StringComparison.OrdinalIgnoreCase)
+                    || text.Contains("_objects._id", StringComparison.OrdinalIgnoreCase)
+                    || text.Contains("_values._id", StringComparison.OrdinalIgnoreCase));
+        }
+        return false;
+    }
+
+    /// <summary>
     /// What the driver said about a unique violation: the constraint or index name, its own detail
     /// line, and — when the message carries the key tuple of a _values index — the structure id
     /// (the first component of UIX__values__structure_unique). All best-effort: SQLite names only

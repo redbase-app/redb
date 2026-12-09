@@ -7,7 +7,7 @@ namespace redb.Tests.Integration.Tests.Base;
 /// <summary>
 /// Cross-cache E2E over the live service: the domain metadata cache (schemes), the process-global
 /// ClrSchemeTypeIndex, and the list cache. Verifies caching, invalidation and the per-domain isolation
-/// invariant documented in docs/CACHING_ARCHITECTURE.md. (PropsCache is covered separately by unit
+/// invariant. (PropsCache is covered separately by unit
 /// tests since the fixtures run with EnablePropsCache=false.)
 /// </summary>
 public abstract class CacheBehaviorTestsBase

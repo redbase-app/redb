@@ -10,7 +10,6 @@ namespace redb.Examples.Examples;
 
 /// <summary>
 /// Reproduces the ambiguous <c>_id</c> defect in the PVT CTE.
-/// See <c>docs/BUG_PVT_NULLCHECK_AMBIGUOUS_ID.md</c>.
 ///
 /// A props filter <c>== null</c> switches the PVT CTE into the two-table form
 /// (<c>FROM _objects o_src LEFT JOIN _values v</c>), while the base-field filter
@@ -156,8 +155,7 @@ public class E201_NullCheckBaseIdAmbiguity : ExampleBase
         output.AddRange(new[]
         {
             $"Suspect cases: {suspects} (expected 1: the repro)",
-            outPath != null ? $"Output: {outPath}" : "Output file: <not written>",
-            "Report: docs/BUG_PVT_NULLCHECK_AMBIGUOUS_ID.md"
+            outPath != null ? $"Output: {outPath}" : "Output file: <not written>"
         });
 
         return Ok("E201", "NullCheck + base Id: ambiguous _id in PVT CTE", ExampleTier.Pro,

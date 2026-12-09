@@ -6,7 +6,7 @@ namespace redb.Tests.Integration.Tests.Unit;
 /// <summary>
 /// <see cref="RedbListItem.Object"/> is a lazy load behind a property getter. A serializer walking
 /// public properties must not wake it: that is how an audit log or an HTTP response ends up issuing
-/// database loads (prod tsum, 2026-09).
+/// database loads (a production report, 2026-09).
 /// <para>
 /// No redb scope is live here: a read of Object would throw (a lazy load runs on the reader's scope, owner decision
 /// 2026-09-15) or, under a configured fresh scope, leave the item loaded - both are caught.

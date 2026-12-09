@@ -680,6 +680,13 @@ public interface ISqlDialect
     string Values_ClearUniqueByStructure();
 
     /// <summary>
+    /// 1 when the structure has any value row, else 0: the sync refuses a change of the collection kind of a structure that
+    /// holds values. Params: $1=structureId (SQL Server: @p0).
+    /// </summary>
+    string Values_ExistsByStructure()
+        => "SELECT CASE WHEN EXISTS (SELECT 1 FROM _values WHERE _id_structure = $1) THEN 1 ELSE 0 END";
+
+    /// <summary>
     /// SELECT _id_object of the root scalar row holding a key. Params: $1=structureId, $2=unique (Guid).
     /// At most one row can match: the unique index guarantees it.
     /// </summary>

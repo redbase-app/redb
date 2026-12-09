@@ -76,7 +76,7 @@ namespace redb.Core.Models.Configuration
         // === STRATEGIES ===
         
         /// <summary>
-        /// EAV properties save strategy
+        /// How a save writes the Props of an object (DeleteInsert or ChangeTracking)
         /// </summary>
         public PropsSaveStrategy PropsSaveStrategy { get; set; }
         

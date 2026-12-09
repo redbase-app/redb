@@ -9,7 +9,7 @@ using redb.Tests.Integration.Models;
 namespace redb.Tests.Integration.Tests.Base;
 
 /// <summary>
-/// Plan docs/V4/LISTITEM_OBJECT_WALKERS_AND_PRO_SYNC_LOAD_PLAN.md, item 4 (owner decision 2026-09-15: "as the save"). No
+/// No
 /// graph walk of a load reads a <c>[RedbIgnore]</c> property - the scheme and the save never do. Covers the walkers that
 /// need a database: Pro reference substitution and trashed-target nulling, the stub collector of lazy references, the
 /// props-cache collector and dirty guard, and the loader installers of both tiers. The unit twin is

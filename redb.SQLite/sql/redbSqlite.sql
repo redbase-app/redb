@@ -3,7 +3,7 @@
 -- Target: SQLite 3.44.0+ (Microsoft.Data.Sqlite).
 -- Contains schema ONLY (tables + indexes + identity). The PL/pgSQL functions
 -- and views from the PG file are NOT here — for SQLite they live in the native
--- C extension (Free) or in C# (Pro). See redb.SQLite/doc/C_EXTENSION.md.
+-- C extension (Free) or in C# (Pro).
 -- ----------------------------------------------------------------------------
 -- Type mapping: bigint->INTEGER, text/varchar->TEXT, boolean->INTEGER(0/1),
 --   uuid->TEXT, bytea->BLOB, float->REAL, timestamptz->TEXT(ISO-8601),
@@ -368,7 +368,7 @@ CREATE TABLE _functions(
 -- redb_migrations.sql never reached this provider and the table was missing entirely —
 -- MigrationExecutor's very first statement (the idempotency probe in
 -- ProSqliteDialect.Migration_SelectExisting) failed with "no such table: _migrations",
--- making Pro data migrations unusable on SQLite. See docs/SQLITE_PARITY_PLAN.md §1.
+-- making Pro data migrations unusable on SQLite.
 CREATE TABLE _migrations(
     _id              INTEGER NOT NULL PRIMARY KEY,
     _migration_id    TEXT    NOT NULL,   -- "OrderProps_TotalPrice_v1"

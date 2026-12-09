@@ -21,8 +21,7 @@
 -- of an array of simple values. A func is COUNT, SUM, AVG, MIN or MAX; COUNT of '*' with a filter is
 -- the count of the elements that satisfy it.
 --
--- Shape (the same in the SQL Server module, the SQLite extension and the Pro builder;
--- docs/array-groupby/PLAN.md):
+-- Shape (the same in the SQL Server module, the SQLite extension and the Pro builder):
 --   SELECT <keys>, <aggregates> FROM (
 --     SELECT <element columns, aliased by path>
 --     FROM (SELECT DISTINCT _id FROM (<filter>) _filt) f            -- with a condition

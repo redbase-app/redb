@@ -32,7 +32,7 @@ public class SqlRedbConnection : IRedbConnection
     private bool _disposed;
     public bool IsDisposed => _disposed;
 
-    // Commands and teardown share ONE exclusion (CommandGate, tsum garage report 2026-09-11):
+    // Commands and teardown share ONE exclusion (CommandGate, a production report 2026-09-11):
     // this connection holds ONE persistent SqlConnection reused for all commands and is NOT
     // thread-safe. Two concurrent commands fail fast; a command after teardown began is
     // refused with ObjectDisposedException (the lazy loader falls back to a detached scope);

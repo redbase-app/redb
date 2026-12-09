@@ -616,10 +616,27 @@ public abstract partial class SchemeSyncProviderBase : ISchemeSyncProvider, ISch
         visitedTypes.Remove(type);
     }
 
+    private static string KindName(long? collectionType) => collectionType == RedbTypeIds.Array ? "array"
+        : collectionType == RedbTypeIds.Dictionary ? "dictionary" : "single value";
+
     private async Task UpdateExistingStructure(
         RedbStructure structure, long typeId, string typeName,
         bool isDictionary, bool isArray, long? keyTypeId, string? alias, bool isRequired, bool isLazy, CancellationToken cancellationToken = default)
     {
+        var newCollectionKind = isDictionary ? RedbTypeIds.Dictionary : (isArray ? RedbTypeIds.Array : (long?)null);
+
+        // A change of the collection kind (single value, array, dictionary) is never converted: the rows keep the shape
+        // of the old kind, and the new class would read them wrong (a single value as an empty array, an array as null,
+        // array positions as dictionary keys) until a save drops them. With values stored the sync stops here, before
+        // anything of this property is written; without values the kind just changes below. The pre-V4 byte[] layout is
+        // the one kind change that is converted (ConvertByteArrayStorageAsync).
+        if (structure.CollectionType != newCollectionKind && !IsLegacyByteArrayShape(structure, typeId, isArray)
+            && await Context.ExecuteScalarAsync<int>(Sql.Values_ExistsByStructure(), new object[] { structure.Id }, cancellationToken) == 1)
+        {
+            throw new RedbCollectionKindChangeException(await TryResolveSchemeNameAsync(structure.IdScheme, cancellationToken) ?? $"#{structure.IdScheme}",
+                structure.Name, structure.Id, KindName(structure.CollectionType), KindName(newCollectionKind));
+        }
+
         if (IsLegacyByteArrayShape(structure, typeId, isArray))
         {
             // V4 (Б1): the pre-V4 Array-of-Byte layout of a byte[] property. Assemble the bytes into

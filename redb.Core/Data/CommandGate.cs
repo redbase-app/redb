@@ -6,7 +6,7 @@ namespace redb.Core.Data
 {
     /// <summary>
     /// Mutual exclusion between the commands and the teardown of ONE physical connection
-    /// (tsum garage report, 2026-09-11). A redb connection wrapper is single-command by
+    /// (a production report, 2026-09-11). A redb connection wrapper is single-command by
     /// design and always carried a fail-fast guard against two concurrent commands - but
     /// teardown was exempt from it, so an HTTP scope's dispose could run under a lazy
     /// loader's in-flight SELECT: NpgsqlOperationInProgressException on Reset, or (timing

@@ -5,6 +5,7 @@ using redb.Core;
 using redb.Core.Data;
 using redb.Core.Extensions;
 using redb.MSSql.Extensions;
+using redb.Tests.Integration.Fixtures;
 using redb.Tests.Integration.Tests.Base;
 
 namespace redb.Tests.Integration.Tests.MsSql;
@@ -15,6 +16,8 @@ namespace redb.Tests.Integration.Tests.MsSql;
 /// </summary>
 public class MsSqlSchemaUpgradeTests : SchemaUpgradeTestsBase
 {
+    public MsSqlSchemaUpgradeTests(SchemaUpgradeCleanup cleanup) : base(cleanup) { }
+
     // Virtual so the Pro subclass owns its own database and login: both classes damage the
     // schema on purpose and must not share it.
     protected virtual string DatabaseName => "redb_upgrade";
@@ -81,6 +84,18 @@ public class MsSqlSchemaUpgradeTests : SchemaUpgradeTestsBase
 
         if (await ScalarAdminAsync<object>(DatabaseName, $"SELECT 1 FROM sys.database_principals WHERE name = '{RestrictedLogin}'") is null)
             await ExecAdminAsync(DatabaseName, $"CREATE USER [{RestrictedLogin}] FOR LOGIN [{RestrictedLogin}]");
+    }
+
+    protected override async Task DropOwnedServerObjectsAsync()
+    {
+        SqlConnection.ClearAllPools();
+        foreach (var database in new[] { DatabaseName, FreshDatabaseName, ContainedDatabaseName })
+            await ExecAdminAsync("master",
+                $"IF DB_ID(N'{database}') IS NOT NULL BEGIN " +
+                $"ALTER DATABASE [{database}] SET SINGLE_USER WITH ROLLBACK IMMEDIATE; " +
+                $"DROP DATABASE [{database}]; END");
+        await ExecAdminAsync("master",
+            $"IF EXISTS (SELECT 1 FROM sys.server_principals WHERE name = N'{RestrictedLogin}') DROP LOGIN [{RestrictedLogin}]");
     }
 
     protected override async Task GrantRestrictedAsync()

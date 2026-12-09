@@ -27,7 +27,7 @@ namespace redb.Postgres.Data
         private bool _disposed = false;
         public bool IsDisposed => _disposed;
 
-        // Commands and teardown share ONE exclusion (CommandGate, tsum garage report
+        // Commands and teardown share ONE exclusion (CommandGate, a production report
         // 2026-09-11): a single NpgsqlRedbConnection wraps ONE physical connection and is NOT
         // thread-safe. Two concurrent commands fail fast with a clear message; a command after
         // teardown began is refused with ObjectDisposedException (the lazy loader falls back

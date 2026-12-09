@@ -8,8 +8,7 @@ using System.Transactions;
 namespace redb.Core.Data
 {
     /// <summary>
-    /// One physical connection per database per ambient <see cref="Transaction"/> (plan
-    /// docs/V4/AMBIENT_TRANSACTION_PLAN.md, 2026-09-14).
+    /// One physical connection per database per ambient <see cref="Transaction"/>.
     /// <para>
     /// A redb.Route <c>.Transacted()</c> block is a <see cref="TransactionScope"/>, and everything it writes -
     /// redb objects, raw SQL through <c>redb.Context</c>, a store resolving a scope of its own, the key

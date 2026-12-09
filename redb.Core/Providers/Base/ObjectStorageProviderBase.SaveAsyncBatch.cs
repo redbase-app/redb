@@ -97,11 +97,14 @@ namespace redb.Core.Providers.Base
         /// Ids of the objects that exist in the database. Each existing object takes its stored
         /// creation date: an object built in memory (from JSON, say) and saved onto an existing row
         /// had DateCreate 0001-01-01 after the save, while the row kept its own date.
+        /// Only the ids the caller set are looked up: an object this save gave its id is new (<see cref="_createdBySave"/>);
+        /// a save of new objects only sends no statement.
         /// </summary>
         protected async Task<HashSet<long>> SelectExistingAndTakeCreateDatesAsync(
             List<IRedbObject> objects, System.Threading.CancellationToken cancellationToken)
         {
-            var ids = objects.Select(o => o.Id).ToArray();
+            var created = _createdBySave;
+            var ids = objects.Where(o => created == null || !created.Contains(o)).Select(o => o.Id).ToArray();
             if (ids.Length == 0)
                 return new HashSet<long>();
 
@@ -153,11 +156,20 @@ namespace redb.Core.Providers.Base
             }
             finally
             {
+                _createdBySave = null;
                 System.Threading.Interlocked.Exchange(ref _saveOperationInFlight, 0);
             }
         }
 
         private int _saveOperationInFlight;
+
+        /// <summary>
+        /// The objects of the running save that got their id from it (AssignMissingIds). They are new by definition and
+        /// are never looked up as existing: an id the key cache handed out twice (a block cached before a restore or an
+        /// import) then fails on the primary key instead of updating the row that has the id. Set and cleared by the
+        /// batch save; one save at a time per scope (CT-4).
+        /// </summary>
+        private HashSet<IRedbObject>? _createdBySave;
 
         private sealed class IdHashRow
         {
@@ -419,6 +431,7 @@ namespace redb.Core.Providers.Base
             // only these rows are locked in phase 4. Locking the ids of objects this save creates locked rows that do
             // not exist yet, and on SQL Server the lock statement then read the rows of concurrent writers.
             var existingObjectIds = allObjectsToSave.Where(o => o.Id > 0).Select(o => o.Id).ToArray();
+            _createdBySave = new HashSet<IRedbObject>(allObjectsToSave.Where(o => o.Id == 0), ReferenceEqualityComparer.Instance);
 
             // === PHASE 3: BATCH PROCESSING (REUSING PROTECTED METHODS) ===
             await AssignMissingIds(allObjectsToSave, user, cancellationToken);
@@ -480,6 +493,13 @@ namespace redb.Core.Providers.Base
                     if (Sql.Transaction_SavepointRelease() is { } release)
                         await _context.ExecuteAsync(release, System.Array.Empty<object>(), cancellationToken);
                 }
+                // The stale key cache first: on PostgreSQL and SQL Server a primary key violation is a unique
+                // violation too, and translated as one the cache kept its block for the next create.
+                catch (Exception ex) when (IsStaleKeyCache(ex, _createdBySave!.Count > 0))
+                {
+                    await _context.ExecuteAsync(Sql.Transaction_SavepointRollback());
+                    throw StaleKeyCacheFailure(ex, _createdBySave!);
+                }
                 catch (Exception ex) when (Data.DbErrorClassifier.IsUniqueViolation(ex))
                 {
                     // Roll back BEFORE translating: the translation itself queries the database.
@@ -514,6 +534,9 @@ namespace redb.Core.Providers.Base
                     catch (Exception ex)
                     {
                         await transaction.RollbackAsync();
+
+                        if (IsStaleKeyCache(ex, _createdBySave!.Count > 0))
+                            throw StaleKeyCacheFailure(ex, _createdBySave!);
 
                         if (Data.DbErrorClassifier.IsUniqueViolation(ex))
                             throw await TranslateUniqueViolationAsync(ex, null);

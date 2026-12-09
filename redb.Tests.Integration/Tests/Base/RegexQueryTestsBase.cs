@@ -6,8 +6,8 @@ using redb.Tests.Integration.Models;
 namespace redb.Tests.Integration.Tests.Base;
 
 /// <summary>
-/// Regex.IsMatch and Regex.Replace in a LINQ filter run in the database (plan docs/V4/PROPS_CACHE_PROD_AND_TAILS_PLAN.md
-/// §11). A filter the provider drops would return every employee, so each test asserts that only matching rows came back.
+/// Regex.IsMatch and Regex.Replace in a LINQ filter run in the database. A filter the provider drops would return
+/// every employee, so each test asserts that only matching rows came back.
 /// LastName is seeded as "Last000".."Last019".
 /// </summary>
 public abstract class RegexQueryTestsBase

@@ -597,7 +597,7 @@ Newer releases: [CHANGELOG.md](../CHANGELOG.md).
   key: `LoadTreeAsync`, `GetChildrenAsync`, `LoadPolymorphicTreeAsync` and the polymorphic
   children returned `ValueUnique = null` on every object. All row-to-object mapping now goes
   through one `RedbObjectRowExtensions` (six hand-written copies of the column list removed).
-- **Scope teardown no longer races an in-flight command** (tsum garage report:
+- **Scope teardown no longer races an in-flight command** (a production report:
   `NpgsqlOperationInProgressException` on `ReleaseScopes()` after an HTTP → SEDA hand-off of
   `RedbListItem`; depending on timing the same race also HUNG the disposal outright, which
   the red pin caught on the un-fixed code). Every provider connection always carried a
@@ -661,7 +661,7 @@ Newer releases: [CHANGELOG.md](../CHANGELOG.md).
   service provider now clears the pool of its connection string, so a dead container (test
   host teardown, module hot-reload) releases the file instead of locking it until process
   exit.
-- **`RedbListItem.Object`: the sync getter no longer seizes the process** (tsum production
+- **`RedbListItem.Object`: the sync getter no longer seizes the process** (a production
   freeze, 2026-09-09; reproduced locally: 8 touches of one shared item on a starved thread
   pool froze the process for 90+ seconds with zero exceptions - even timeout continuations
   had no thread to run on). Two mechanisms removed: the lock was held ACROSS the load, so
@@ -696,7 +696,7 @@ Newer releases: [CHANGELOG.md](../CHANGELOG.md).
   intact. The channels are reset at the start of every batch save now; the same reset also
   stops a deadlock retry from doubling the channels. Affected every provider under
   ChangeTracking (DeleteInsert does not use the channels).
-- **Props cache: the graph is detached at the hand-OUT, not on Set** (tsum production
+- **Props cache: the graph is detached at the hand-OUT, not on Set** (a production
   incident). Putting an object into the cache used to swap its lazy loaders to the detached
   loader immediately - on the very instance the writing request was still working with. Every
   reference touch of the writer then borrowed a fresh DI scope and a pooled connection, and a
@@ -1364,7 +1364,7 @@ Newer releases: [CHANGELOG.md](../CHANGELOG.md).
   `*ForCollection` value builders, `FindObjectInCollector`, the whole `SaveAsyncDeleteInsertBulk`
   family, `PrepareValuesWithTreeDeleteInsert` and the Pro override of `PrepareValuesByStrategy` -
   are removed after a call-graph pass over every project in the tree, including Identity,
-  Route, Tsak and TGChatLmm. `ISqlDialect.Query_SqlPreviewBaseFunction` went with the Props-level
+  Route and Tsak. `ISqlDialect.Query_SqlPreviewBaseFunction` went with the Props-level
   lazy switch it served. Nothing public that had a caller changed; `AddNewObjectsAsync` stays.
 - **The Props-level lazy-loading mechanism (V4, Л1 — BREAKING).** `EnableLazyLoadingForProps`
   (global and per-user), `WithLazyLoading()` on queries and tree queries, and the `lazyLoadProps`

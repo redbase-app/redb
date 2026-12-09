@@ -3,6 +3,16 @@
 What to check and change when moving to a new version. Each section lists the changes that need action;
 [CHANGELOG.md](CHANGELOG.md) has the full list of what changed.
 
+## 4.7.9
+
+### A change of a property's collection kind over stored values stops the sync
+
+A change of the collection kind of a property (a single value, an array or a dictionary) is not converted. With values
+stored, the sync of that scheme stops with `RedbCollectionKindChangeException` (scheme, property, stored and declared
+kind); before, the kind flipped over the stored rows, which the new class read wrong (a single value as an empty array,
+an array as null) until a save dropped them. Give the new shape a new property name, or move the values by hand before
+the upgrade. A property with no stored values changes its kind as before.
+
 ## 4.7.5
 
 ### TimeSpan and TimeOnly are stored as ticks

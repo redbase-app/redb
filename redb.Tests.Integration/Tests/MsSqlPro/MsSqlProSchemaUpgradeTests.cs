@@ -2,6 +2,7 @@ using Microsoft.Extensions.DependencyInjection;
 using redb.Core.Extensions;
 using redb.Core.Pro.Extensions;
 using redb.MSSql.Pro.Extensions;
+using redb.Tests.Integration.Fixtures;
 using redb.Tests.Integration.Tests.Base;
 
 namespace redb.Tests.Integration.Tests.MsSqlPro;
@@ -14,6 +15,8 @@ namespace redb.Tests.Integration.Tests.MsSqlPro;
 /// </summary>
 public class MsSqlProSchemaUpgradeTests : redb.Tests.Integration.Tests.MsSql.MsSqlSchemaUpgradeTests
 {
+    public MsSqlProSchemaUpgradeTests(SchemaUpgradeCleanup cleanup) : base(cleanup) { }
+
     protected override string DatabaseName => "redb_upgrade_pro";
     protected override string FreshDatabaseName => "redb_upgrade_pro_fresh";
     protected override string RestrictedLogin => "redb_noddl_pro";

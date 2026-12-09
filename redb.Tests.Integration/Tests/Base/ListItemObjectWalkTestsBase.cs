@@ -9,7 +9,7 @@ using redb.Tests.Integration.Models;
 namespace redb.Tests.Integration.Tests.Base;
 
 /// <summary>
-/// Plan docs/V4/LISTITEM_OBJECT_WALKERS_AND_PRO_SYNC_LOAD_PLAN.md, part A. Reading
+/// Reading
 /// <see cref="RedbListItem.Object"/> IS a database load, so no reflective walk of a loaded graph may read it: a walk
 /// that does fires one load per linked list item on every materialization (the production phantom-load class of
 /// 2026-09-09) and, on Pro SQLite, throws through the sync path. The core walkers were closed then; the Pro

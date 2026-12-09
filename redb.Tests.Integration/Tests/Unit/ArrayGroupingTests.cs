@@ -10,7 +10,7 @@ using redb.Tests.Integration.Models;
 namespace redb.Tests.Integration.Tests.Unit;
 
 /// <summary>
-/// GroupByArray without a database (docs/array-groupby/PLAN.md): the condition of a conditional count, the strict
+/// GroupByArray without a database: the condition of a conditional count, the strict
 /// reading of aggregates, the array path, the shared Pro builder, the strict reading of the result.
 /// </summary>
 public class ArrayGroupingTests

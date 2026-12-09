@@ -113,22 +113,29 @@ namespace redb.Core.Models.Configuration
 
         /// <summary>
         /// Throw exception if object not found in LoadAsync.
-        /// true (default) - throws InvalidOperationException
-        /// false - returns null for single object, skips in batch load
+        /// false (default) - returns null for a single object and skips it in a batch load
+        /// true - throws InvalidOperationException
         /// </summary>
         public bool ThrowOnObjectNotFound { get; set; } = false;
 
         // === PERFORMANCE SETTINGS ===
 
         /// <summary>
-        /// Enable the PVT prefilter: a cutting step that narrows the object set BEFORE the
-        /// pivot aggregate runs, so a selective filter stops costing a full scheme scan.
-        /// The prefilter is a superset and never changes results; when the planner cannot
-        /// analyse a filter it emits nothing and behaviour is identical to disabled.
-        /// Pro only; implemented by all three Pro providers - PostgreSQL, SQL Server and SQLite. How
-        /// much it saves depends on the engine and the predicate (see docs/PVT_PREFILTER_PLAN.md).
-        /// Also selects the streams query form where it applies. Default is true; set it to false to
-        /// get the aggregate form only.
+        /// The query planner (Pro, all three providers: PostgreSQL, SQL Server, SQLite). On by default.
+        /// <para>
+        /// Where it applies, a query is read in the streams form: the objects of the scheme drive the
+        /// statement and every Props field is a join of its own to its rows of <c>_values</c>, with no
+        /// GROUP BY. The filter, the ordering and the page, a count, an existence check, aggregates,
+        /// GroupBy and windows run in that one statement, so a page or a count does not pivot every
+        /// object of the scheme first.
+        /// </para>
+        /// <para>
+        /// Where the streams form does not apply (a field with several rows per object, such as an
+        /// array element or a nested class outside a dictionary), the query keeps the aggregate pivot,
+        /// and the planner may narrow the object set before that aggregate. It only ever narrows to a
+        /// superset: results never change, and a filter it cannot analyse runs as without it.
+        /// </para>
+        /// <para>Set it to false to read every query in the aggregate pivot form.</para>
         /// </summary>
         public bool EnablePvtPrefilter { get; set; } = true;
 
@@ -468,10 +475,10 @@ namespace redb.Core.Models.Configuration
         /// </summary>
         public long SystemUserId { get; set; } = 0;
 
-        // === EAV SAVE SETTINGS ===
+        // === PROPS SAVE SETTINGS ===
 
         /// <summary>
-        /// EAV properties save strategy.
+        /// How a save writes the Props of an object: DeleteInsert (default) or ChangeTracking (redb Pro).
         /// </summary>
         [JsonConverter(typeof(PropsSaveStrategyJsonConverter))]
         public PropsSaveStrategy PropsSaveStrategy { get; set; } = PropsSaveStrategy.DeleteInsert;
@@ -698,7 +705,7 @@ namespace redb.Core.Models.Configuration
     }
 
     /// <summary>
-    /// EAV properties save strategy
+    /// How a save writes the Props of an object (DeleteInsert or ChangeTracking)
     /// </summary>
     public enum PropsSaveStrategy
     {

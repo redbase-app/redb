@@ -25,7 +25,7 @@ namespace redb.Core.Caching;
 /// <b>Collectible ALC safety.</b> Entries hold <see cref="WeakReference{T}"/> to <see cref="Type"/>, never
 /// a strong reference. A strong <c>Type</c> keeps its <c>AssemblyLoadContext</c> alive, so a static index
 /// that held one would pin every hot-reloaded plugin module in memory forever. Dead entries are pruned
-/// lazily on lookup. See docs/CACHING_FIXES_PLAN.md (C1).
+/// lazily on lookup.
 /// </para>
 /// </summary>
 public static class ClrSchemeTypeIndex

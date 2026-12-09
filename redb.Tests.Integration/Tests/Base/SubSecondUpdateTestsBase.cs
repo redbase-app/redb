@@ -9,7 +9,7 @@ using redb.Tests.Integration.Models;
 namespace redb.Tests.Integration.Tests.Base;
 
 /// <summary>
-/// BR-11 (redb.Tsak/docs/BOUNDARIES_AND_FOLLOWUPS.md): a temporal property changed within the same second must be
+/// A temporal property changed within the same second must be
 /// written. The ChangeTracking save skips an object whose hash equals the stored one, and the hash canon of a
 /// DateTime/DateTimeOffset had no sub-second digits - a heartbeat updated twice within a second was silently lost.
 /// The second fact guards the other side: the canon keeps milliseconds only, so the hash the save stores is the one

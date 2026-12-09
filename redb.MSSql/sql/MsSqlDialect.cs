@@ -565,6 +565,9 @@ public class MsSqlDialect : ISqlDialect
     public string Values_ClearUniqueByStructure() =>
         "UPDATE _values SET _unique = NULL WHERE _id_structure = @p0 AND _unique IS NOT NULL";
 
+    public string Values_ExistsByStructure() =>
+        "SELECT CASE WHEN EXISTS (SELECT 1 FROM _values WHERE _id_structure = @p0) THEN 1 ELSE 0 END";
+
     // No positional filter: UIX__values__structure_unique guarantees at most one row per
     // (structure, key) across root, nested and element rows alike.
     public string Values_SelectObjectIdByUnique() =>

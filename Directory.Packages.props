@@ -1,10 +1,10 @@
 <Project>
   <!--
-    Central package versions of the repository (RELEASE_ARTIFACTS.md, E28 and E29).
+    Central package versions of the repository.
 
     Central management is on for every project that reaches this file, except the folders listed in
     RedbCentralExcludedDirs directly under the folder of this file: redbase-app/ (public mirrors, they carry their own
-    copy), TGChatLmm/ (not ours), probe-serena/ and tmp/ (not part of the build). A project of an excluded folder keeps
+    copy), probe-serena/ and tmp/ (not part of the build). A project of an excluded folder keeps
     the versions in its own csproj. A module with a Directory.Packages.props of its own (redb.Identity, and redb.Route
     and redb.Tsak when they get one) never reaches this file. A project that sets ManagePackageVersionsCentrally itself
     keeps its own value (the templates set false). Copied by a mirror script to the root of a mirror, the file works
@@ -16,7 +16,7 @@
   -->
 
   <PropertyGroup>
-    <RedbCentralExcludedDirs>redbase-app;TGChatLmm;probe-serena;tmp</RedbCentralExcludedDirs>
+    <RedbCentralExcludedDirs>redbase-app;probe-serena;tmp</RedbCentralExcludedDirs>
     <!-- First folder of the project path below the folder of this file. -->
     <_RedbCentralRoot>$([MSBuild]::EnsureTrailingSlash('$(MSBuildThisFileDirectory)'))</_RedbCentralRoot>
     <_RedbProjectRel>$([MSBuild]::MakeRelative('$(_RedbCentralRoot)', '$(MSBuildProjectDirectory)').Replace('/', '\'))</_RedbProjectRel>
@@ -24,7 +24,7 @@
     <!-- Version of the redb packages for the projects that take them from NuGet (the UI projects): the last version
          published on nuget.org, not $(Version), so these projects restore while develop carries an unpublished
          version. The release agent raises it right after the packages of a release are published. -->
-    <RedbPackageVersion>4.6.2</RedbPackageVersion>
+    <RedbPackageVersion>4.7.9</RedbPackageVersion>
   </PropertyGroup>
 
   <PropertyGroup Condition="'$(ManagePackageVersionsCentrally)' == ''

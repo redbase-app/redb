@@ -7,7 +7,7 @@ namespace redb.Tests.Integration.Tests.Base;
 /// A context whose DI scope has ended must refuse to work, not quietly open a fresh physical
 /// connection on behalf of a dead scope. Before the fix, <c>GetOpenConnectionAsync</c> saw the
 /// <c>null</c> left behind by Dispose and re-opened: the new connection belonged to nobody, the
-/// second Dispose was a no-op, and the pool slot was gone for the life of the process (prod tsum,
+/// second Dispose was a no-op, and the pool slot was gone for the life of the process (a consumer's production database,
 /// 2026-09: ~30 idle PostgreSQL sessions a day until restart).
 /// </summary>
 public abstract class DisposedScopeGuardTestsBase

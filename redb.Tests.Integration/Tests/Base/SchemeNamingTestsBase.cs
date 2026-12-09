@@ -9,7 +9,6 @@ namespace redb.Tests.Integration.Tests.Base;
 /// <summary>
 /// Scenarios A–U for explicit scheme names (<c>[RedbScheme(Name = "...")]</c>), scheme alias
 /// synchronisation, and the multi-node scheme creation race.
-/// See docs/SCHEME_EXPLICIT_NAME_PLAN.md.
 /// <para>
 /// Every test drops the schemes it touches first, so the suite is repeatable and order-independent —
 /// which matters because Free and Pro fixtures share a database on every provider.

@@ -225,7 +225,7 @@ public abstract class ArrayGroupByDeepTestsBase
     }
 
     // ══════════════════════════════════════════════════════════════════
-    //  Forms of docs/array-groupby/PLAN.md. Each test writes its own objects under a fresh marker and compares
+    //  The forms of GroupByArray. Each test writes its own objects under a fresh marker and compares
     //  the grouping with the same LINQ over those objects in memory.
     // ══════════════════════════════════════════════════════════════════
 

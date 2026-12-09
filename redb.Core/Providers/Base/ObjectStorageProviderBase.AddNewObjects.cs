@@ -111,6 +111,7 @@ namespace redb.Core.Providers.Base
 
             // STEP 3: Assign IDs to all objects without ID (via GetNextKey)
 
+            var created = objectsToSave.Where(o => o.Id == 0).ToList();
             await AssignMissingIds(objectsToSave, user, cancellationToken);
 
             // Set ParentId for nested objects after ID assignment
@@ -148,6 +149,11 @@ namespace redb.Core.Providers.Base
             try
             {
                 await CommitAllChangesBulk(objectsToSave, valuesToSave, cancellationToken);
+            }
+            // The stale key cache first: on PostgreSQL and SQL Server a primary key violation is a unique violation too.
+            catch (Exception ex) when (IsStaleKeyCache(ex, created.Count > 0))
+            {
+                throw StaleKeyCacheFailure(ex, created);
             }
             catch (Exception ex) when (Data.DbErrorClassifier.IsUniqueViolation(ex))
             {

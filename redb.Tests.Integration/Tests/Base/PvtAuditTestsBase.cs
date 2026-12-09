@@ -8,8 +8,7 @@ using System.Text.RegularExpressions;
 namespace redb.Tests.Integration.Tests.Base;
 
 /// <summary>
-/// Audit suite for the PVT-vs-Pro parity matrix recorded in
-/// <c>docs/FreePvtQuery/FREE-OVER-PRO.md</c>.
+/// Audit suite for the PVT-vs-Pro parity matrix of the free and Pro query paths.
 /// 
 /// Runs against both PostgresFixture (Free) and PostgresProFixture (Pro),
 /// so any regression on either side surfaces immediately.

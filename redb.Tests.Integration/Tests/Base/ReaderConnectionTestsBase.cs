@@ -12,7 +12,7 @@ using redb.Tests.Integration.Models;
 namespace redb.Tests.Integration.Tests.Base;
 
 /// <summary>
-/// Owner decision 2026-09-15 (plan docs/V4/PROPS_CACHE_PROD_AND_TAILS_PLAN.md §4.1): a data object owns no connection. A
+/// A data object owns no connection. A
 /// lazy load - <see cref="RedbListItem.Object"/>, the Props of a reference stub - runs on the live redb scope of whoever
 /// reads it. The old model opened a fresh scope and pooled connection per read for every list item without a loader of
 /// its own (all Pro and Free materialization) and for every reference inside a cached object.

@@ -97,7 +97,7 @@ namespace redb.SQLite.Data
             => ((SqliteConnection)connection).BeginTransaction(deferred: false);
 
         // Fail-fast concurrency guard. This connection holds ONE persistent SqliteConnection reused for all
-        // Commands and teardown share ONE exclusion (CommandGate, tsum garage report
+        // Commands and teardown share ONE exclusion (CommandGate, a production report
         // 2026-09-11): this connection is NOT thread-safe, and racing a native SQLite query
         // with a handle close is worse than an exception. Two concurrent commands fail fast;
         // a command after teardown began is refused with ObjectDisposedException (the lazy

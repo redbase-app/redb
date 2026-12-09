@@ -2,6 +2,7 @@ using Microsoft.Extensions.DependencyInjection;
 using redb.Core.Extensions;
 using redb.Core.Pro.Extensions;
 using redb.Postgres.Pro.Extensions;
+using redb.Tests.Integration.Fixtures;
 using redb.Tests.Integration.Tests.Base;
 
 namespace redb.Tests.Integration.Tests.PostgresPro;
@@ -16,6 +17,8 @@ namespace redb.Tests.Integration.Tests.PostgresPro;
 /// </summary>
 public class PostgresProSchemaUpgradeTests : redb.Tests.Integration.Tests.Postgres.PostgresSchemaUpgradeTests
 {
+    public PostgresProSchemaUpgradeTests(SchemaUpgradeCleanup cleanup) : base(cleanup) { }
+
     protected override string DatabaseName => "redb_upgrade_pro";
     protected override string FreshDatabaseName => "redb_upgrade_pro_fresh";
     protected override string RestrictedRole => "redb_noddl_pro";

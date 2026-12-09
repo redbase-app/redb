@@ -10,8 +10,7 @@ using redb.Core.Models.Entities;
 namespace redb.Core.Providers;
 
 /// <summary>
-/// The loader every reference stub carries (owner decision 2026-09-15, plan docs/V4/PROPS_CACHE_PROD_AND_TAILS_PLAN.md
-/// §4.1). It owns no scope and no connection. A load runs on, in this order:
+/// The loader every reference stub carries. It owns no scope and no connection. A load runs on, in this order:
 /// <list type="number">
 /// <item>the live redb scope current for the reader (the flow that resolved it, or <c>BeginAccess</c>);</item>
 /// <item>the scope that materialized the stub (its origin, held weakly), while that scope lives - never for a shared

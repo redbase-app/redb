@@ -6,7 +6,7 @@ using redb.Core.Data;
 namespace redb.Tests.Integration.Tests.Unit;
 
 /// <summary>
-/// Route request to core (docs/V4/ROUTE_REQUEST_TO_CORE_AMBIENT_TX.md, request 2; owner agreed, 2026-09-15): inside an
+/// Inside an
 /// ambient transaction the deadlock victim's transaction is already rolled back by the server (SQL Server 1205,
 /// PostgreSQL 40P01). Retrying the command inside it fails with a second error (25P02, aborted transaction) that
 /// replaces the deadlock the unit of work needs to see. The helper retries only outside an ambient transaction.

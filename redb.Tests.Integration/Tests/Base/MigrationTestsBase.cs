@@ -13,8 +13,7 @@ namespace redb.Tests.Integration.Tests.Base;
 /// Written because this feature had no test coverage on any provider, which is why a real defect
 /// went unnoticed: on SQLite the <c>_migrations</c> history table was never created (PG/MSSql get it
 /// from the concatenated redb_init.sql, SQLite has no such concatenation), so the executor's very
-/// first statement — the idempotency probe — failed with "no such table". See
-/// docs/SQLITE_PARITY_PLAN.md §1.
+/// first statement — the idempotency probe — failed with "no such table".
 /// </para>
 /// </summary>
 public abstract class MigrationTestsBase

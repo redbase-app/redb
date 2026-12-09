@@ -10,7 +10,7 @@ using redb.Tests.Integration.Models;
 namespace redb.Tests.Integration.Tests.Base;
 
 /// <summary>
-/// The props cache under <c>SkipHashValidationOnCacheCheck</c> (plan docs/V4/PROPS_CACHE_PROD_AND_TAILS_PLAN.md §11): a
+/// The props cache under <c>SkipHashValidationOnCacheCheck</c>: a
 /// standalone application that trusts its own writes. Every write of the process must still reach the cache, and a load
 /// by a list of ids must use the cache in both modes with one query for the whole batch - it is the road of the list-item
 /// preload and of <c>LoadLinkedObjectsAsync</c>.

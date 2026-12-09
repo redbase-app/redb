@@ -13,7 +13,7 @@ using redb.Tests.Integration.Models;
 namespace redb.Tests.Integration.Tests.Base;
 
 /// <summary>
-/// The production shape of the tsum leak (2026-09). Scope B is alive and serving a request; scope A
+/// The shape of a production leak (2026-09). Scope B is alive and serving a request; scope A
 /// was created after it, materialized a list item that links to an object, and died. B then touches
 /// <see cref="RedbListItem.Object"/> on that item. Before the fix the item resolved its object through
 /// a process-global loader that pointed at whichever <c>IRedbService</c> was constructed LAST (A,

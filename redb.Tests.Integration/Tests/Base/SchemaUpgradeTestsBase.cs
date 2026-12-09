@@ -5,6 +5,7 @@ using redb.Core;
 using redb.Core.Data;
 using redb.Core.Exceptions;
 using redb.Core.Extensions;
+using redb.Tests.Integration.Fixtures;
 
 namespace redb.Tests.Integration.Tests.Base;
 
@@ -29,8 +30,16 @@ namespace redb.Tests.Integration.Tests.Base;
 /// runs; the tests reset its module version themselves.
 /// </para>
 /// </summary>
-public abstract class SchemaUpgradeTestsBase : IAsyncLifetime
+public abstract class SchemaUpgradeTestsBase : IAsyncLifetime, IClassFixture<SchemaUpgradeCleanup>
 {
+    protected SchemaUpgradeTestsBase(SchemaUpgradeCleanup cleanup) => cleanup.Register(DropOwnedServerObjectsAsync);
+
+    /// <summary>
+    /// Drops the databases and the login or role this class owns on the test server. Runs once, after the last test of
+    /// the class, also when tests failed: the suites run on shared servers.
+    /// </summary>
+    protected abstract Task DropOwnedServerObjectsAsync();
+
     /// <summary>Connection string of an owner/admin login to the upgrade database.</summary>
     protected abstract string OwnerConnectionString { get; }
 

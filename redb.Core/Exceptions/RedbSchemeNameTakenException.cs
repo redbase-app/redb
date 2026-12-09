@@ -29,9 +29,9 @@ public class RedbSchemeNameTakenException : Exception
 
     /// <summary>
     /// The type resolves to two different schemes at once: one already carries the explicit name, and
-    /// another still sits under a previous name. That is the split-brain described in
-    /// docs/SCHEME_EXPLICIT_NAME_PLAN.md — typically an older binary re-created the scheme under its
-    /// old name after a newer one had renamed it, and objects are now being written to both.
+    /// another still sits under a previous name. That is the split-brain of a rename -
+    /// typically an older binary re-created the scheme under its old name after a newer one had renamed it, and
+    /// objects are now being written to both.
     /// </summary>
     public RedbSchemeNameTakenException(
         Type declaringType, string schemeName, long occupiedBySchemeId, string previousName, long previousSchemeId)

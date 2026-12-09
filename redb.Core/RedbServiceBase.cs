@@ -252,11 +252,11 @@ public abstract class RedbServiceBase : IRedbService
         _treeProvider = CreateTreeProvider(_context, _objectStorage, _permissionProvider, 
             _serializer, _securityContext, _schemeSync, _configuration, _logger);
         
-        // A data object owns no connection (owner decision 2026-09-15, plan docs/V4/PROPS_CACHE_PROD_AND_TAILS_PLAN.md
-        // §4.1): RedbListItem.Object and the Props of reference stubs load on the live scope of whoever reads them. This
-        // service becomes current for the flow that resolved it, and registers its database for the loads that find no
-        // live scope (refused by default, a fresh scope by explicit option). The per-item and process-wide loader
-        // delegates it installed before opened a fresh scope and pooled connection per read.
+        // A data object owns no connection: RedbListItem.Object and the Props of reference stubs load on the live
+        // scope of whoever reads them. This service becomes current for the flow that resolved it, and registers its
+        // database for the loads that find no live scope (refused by default, a fresh scope by explicit option). The
+        // per-item and process-wide loader delegates it installed before opened a fresh scope and pooled connection per
+        // read.
         _listProvider.LinkedObjectsBatchLoader = LoadLinkedObjectsBatchAsync;
         ScopeFactory = serviceProvider.GetService<IServiceScopeFactory>();
         RedbDomainRegistry.Register(_cacheDomain, ScopeFactory, _configuration, _logger);

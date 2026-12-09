@@ -4,6 +4,7 @@ using Npgsql;
 using redb.Core.Data;
 using redb.Core.Extensions;
 using redb.Postgres.Extensions;
+using redb.Tests.Integration.Fixtures;
 using redb.Tests.Integration.Tests.Base;
 
 namespace redb.Tests.Integration.Tests.Postgres;
@@ -15,6 +16,8 @@ namespace redb.Tests.Integration.Tests.Postgres;
 /// </summary>
 public class PostgresSchemaUpgradeTests : SchemaUpgradeTestsBase
 {
+    public PostgresSchemaUpgradeTests(SchemaUpgradeCleanup cleanup) : base(cleanup) { }
+
     // Virtual so the Pro subclass owns its own database and role: the two classes run in
     // parallel and must not share the database they deliberately damage.
     protected virtual string DatabaseName => "redb_upgrade";
@@ -76,6 +79,15 @@ public class PostgresSchemaUpgradeTests : SchemaUpgradeTestsBase
             await ExecAdminAsync("postgres", $"CREATE ROLE {RestrictedRole} LOGIN PASSWORD '{RestrictedPassword}'");
 
         await ExecAdminAsync("postgres", $"GRANT CONNECT ON DATABASE \"{DatabaseName}\" TO {RestrictedRole}");
+    }
+
+    protected override async Task DropOwnedServerObjectsAsync()
+    {
+        NpgsqlConnection.ClearAllPools();
+        await ExecAdminAsync("postgres", $"DROP DATABASE IF EXISTS \"{DatabaseName}\" WITH (FORCE)");
+        await ExecAdminAsync("postgres", $"DROP DATABASE IF EXISTS \"{FreshDatabaseName}\" WITH (FORCE)");
+        // The role owns nothing outside the dropped databases: its grants went with them.
+        await ExecAdminAsync("postgres", $"DROP ROLE IF EXISTS {RestrictedRole}");
     }
 
     protected override async Task GrantRestrictedAsync()

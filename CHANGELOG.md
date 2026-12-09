@@ -25,6 +25,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 Pending changes live in `changelog/unreleased/` until the release; `pwsh scripts/changelog.ps1 -Preview` shows them.
 
+## [4.7.9] — 2026-12-09
+
+### Changed
+
+- **A property that changes between a single value, an array and a dictionary is no longer flipped over stored values.**
+  With values stored, the scheme sync stops with `RedbCollectionKindChangeException` naming the property and both kinds;
+  before, the new class read the old rows wrong and the next save dropped them. A property without values changes as before. Packages: `redb.Core`. Upgrade: [UPGRADING.md](UPGRADING.md#a-change-of-a-propertys-collection-kind-over-stored-values-stops-the-sync).
+
+### Fixed
+
+- **A create after a restore into a running application no longer replaces a restored object.** An application that
+  kept running while its database was restored or imported could hand out ids it had reserved before, and a save of a
+  new object then updated the restored object with that id. Creates now fail once with an `InvalidOperationException`
+  that names the cause, the reserved ids are reset and the next save takes fresh ones. Restart applications after an
+  import or restore. Packages: `redb.Core`.
+- **SQLite Pro: a page sorted by a field and led by that field's values no longer starts from another filter.** A filter
+  such as `Age >= 30` beside `OrderByDescending(e => e.Salary).Take(100)` could drive the statement from every matching
+  object and probe the walked values for each; the walked values now always come first. Packages: `redb.SQLite.Pro`.
+- **SQLite Pro: a page of a filter read from its matches no longer runs the filter once per object.** On a database
+  without planner statistics a page such as `Where(e => e.Skills.Contains(x)).OrderByRedb(o => o.Id).Take(100)` could
+  run for minutes on a scheme of a hundred thousand objects; the page is now read once and its objects by key. Packages: `redb.SQLite.Pro`.
+
 ## [4.7.8] — 2026-11-30
 
 ### Fixed

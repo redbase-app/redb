@@ -1,8 +1,6 @@
 # v2-pvt (MSSql) — PVT-based search engine
 
-Mirror of `redb.Postgres/sql/v2-pvt/`. Migration plan: see
-`docs/MsSqlPvtQuery/PLAN.md`.
-Delta register: `docs/MsSqlPvtQuery/MSSQL-FREE-GAPS.md`.
+Mirror of `redb.Postgres/sql/v2-pvt/`, written in T-SQL.
 
 ## File order
 
@@ -30,10 +28,10 @@ The C# init-time check (`Query_PvtModuleVersionFunction()` in
 
 All `pvt_*` builders construct SQL via `QUOTENAME()` for identifiers and
 `'''' + REPLACE(@v, '''', '''''') + ''''` for literals. **No user value
-is ever concatenated raw.** See PLAN.md §7.
+is ever concatenated raw.**
 
 ## Notes
 
 - Reference for T-SQL form/syntax: `redb.MSSql.Pro/Query/PivotSqlGenerator.cs`
-  and `ProSqlBuilder.cs` (see `MSSQL-FREE-GAPS.md` §2.2).
+  and `ProSqlBuilder.cs`.
 - Reference for algorithm: `redb.Postgres/sql/v2-pvt/*.sql` (PG v0.5.0).
