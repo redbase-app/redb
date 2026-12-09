@@ -9,7 +9,7 @@ using redb.Tests.Integration.Models;
 namespace redb.Tests.Integration.Tests.Base;
 
 /// <summary>
-/// Plan docs/V4/LISTITEM_OBJECT_WALKERS_AND_PRO_SYNC_LOAD_PLAN.md, part C. The Free in-database JSON builders wrote a list
+/// The Free in-database JSON builders wrote a list
 /// item as <c>{id, idList, value, alias[, object]}</c>, while the model reads <c>id_list</c> and <c>id_object</c>: every
 /// Free load lost both the list link and the object link of the list items in Props, and PostgreSQL / SQLite built the
 /// whole linked object for a key the deserializer ignores. Owner decision 2026-09-15: a list item is

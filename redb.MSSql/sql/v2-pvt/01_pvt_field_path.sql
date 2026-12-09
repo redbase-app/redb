@@ -6,8 +6,7 @@
 --
 -- All functions are scalar UDFs returning NVARCHAR(MAX); structured
 -- results (table-style in PG) are encoded as JSON strings and consumed
--- via OPENJSON/JSON_VALUE on the caller side. Architecture per
--- docs/MsSqlPvtQuery/PLAN.md §2.
+-- via OPENJSON/JSON_VALUE on the caller side.
 --
 -- Functions:
 --   dbo.pvt_normalize_base_field_name(@field NVARCHAR(200))

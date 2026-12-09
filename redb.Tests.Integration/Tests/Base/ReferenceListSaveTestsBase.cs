@@ -8,11 +8,11 @@ using redb.Tests.Integration.Models;
 namespace redb.Tests.Integration.Tests.Base;
 
 /// <summary>
-/// A list of references, <c>List&lt;RedbObject&lt;T&gt;&gt;</c>, saved the way an array of them is (plan
-/// docs/V4/PROPS_CACHE_PROD_AND_TAILS_PLAN.md, finding 6). The save recognised arrays only: references by id in a list
-/// got no hash, so the parent's stored hash never matched the loaded one and the object missed the props cache for
-/// ever; a new object in a list was never saved (FOREIGN KEY failure); an edit to a loaded one was silently lost.
-/// <c>AddNewObjectsAsync</c> hashed its objects before references were resolved at all. Every test builds its own host.
+/// A list of references, <c>List&lt;RedbObject&lt;T&gt;&gt;</c>, saved the way an array of them is.
+/// The save recognised arrays only: references by id in a list got no hash, so the parent's stored hash never
+/// matched the loaded one and the object missed the props cache for ever; a new object in a list was never saved
+/// (FOREIGN KEY failure); an edit to a loaded one was silently lost. <c>AddNewObjectsAsync</c> hashed its objects
+/// before references were resolved at all. Every test builds its own host.
 /// </summary>
 public abstract class ReferenceListSaveTestsBase
 {

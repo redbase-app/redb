@@ -4,6 +4,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using redb.Core.Extensions;
 using redb.MSSql.Extensions;
+using redb.Export.Services;
 using redb.MSSql.Sql;
 using redb.Tests.Integration.Tests.Base;
 
@@ -17,6 +18,65 @@ public class MsSqlSchemaInitTests : SchemaInitTestsBase, IAsyncLifetime
 
     protected override string ProviderName => "mssql";
     protected override string RequiredVersion => new MsSqlDialect().Query_PvtRequiredVersion()!;
+
+    private const string UserObjectsSql = "SELECT COUNT(*) FROM sys.objects WHERE is_ms_shipped = 0";
+
+    // The SQL Server script runs batch by batch, each committed on its own: a failure in the middle leaves the batches
+    // before it. A table of the script's own name stops it after _types is created.
+    [Fact]
+    public async Task AnInit_ThatFailsHalfWay_NamesTheHalfCreatedDatabase_AndOnlyDropAndCreate()
+    {
+        var cs = await NewDatabaseAsync("half");
+        await ExecuteAsync(cs, "CREATE TABLE dbo._links (x int)");
+
+        var init = async () => await SchemaInitService.InitializeAsync(ProviderName, cs);
+
+        (await init.Should().ThrowAsync<InvalidOperationException>()).Which.Message
+            .Should().Contain("holds part of the redb schema").And.Contain("drop and create the database")
+            .And.NotContain("schema --upgrade");
+        (await ScalarAsync(cs, "SELECT CASE WHEN OBJECT_ID(N'dbo._types', N'U') IS NULL THEN 0 ELSE 1 END"))
+            .Should().Be("1", "precondition: the batches before the failure stayed");
+    }
+
+    [Fact]
+    public async Task AnInit_OverAHalfCreatedDatabase_LeadsWithDropAndCreate_AndTouchesNothing()
+    {
+        var cs = await NewDatabaseAsync("half-again");
+        await ExecuteAsync(cs, "CREATE TABLE dbo._links (x int)");
+        await FluentActions.Awaiting(() => SchemaInitService.InitializeAsync(ProviderName, cs))
+            .Should().ThrowAsync<InvalidOperationException>("precondition: the first init stopped half-way");
+        var before = await ScalarAsync(cs, UserObjectsSql);
+
+        var again = async () => await SchemaInitService.InitializeAsync(ProviderName, cs);
+
+        var message = (await again.Should().ThrowAsync<InvalidOperationException>()).Which.Message;
+        message.Should().Contain("holds part of the redb schema").And.Contain("has changed nothing");
+        message.IndexOf("drop and create the database", StringComparison.Ordinal).Should().BeGreaterThan(-1)
+            .And.BeLessThan(IndexOfOrEnd(message, "start a redb"), "drop and create comes first");
+        message.Should().NotContain("schema --upgrade");
+        (await ScalarAsync(cs, UserObjectsSql)).Should().Be(before);
+    }
+
+    [Fact]
+    public async Task AnInit_OverASchemaWithoutItsModuleVersion_IsTakenForIncomplete()
+    {
+        // _schemes is there, the function the script deploys last is not: the probe used to answer "upgrade it".
+        var cs = await NewDatabaseAsync("no-module");
+        await SchemaInitService.InitializeAsync(ProviderName, cs);
+        await ExecuteAsync(cs, "DROP FUNCTION dbo.pvt_module_version");
+
+        var again = async () => await SchemaInitService.InitializeAsync(ProviderName, cs);
+
+        (await again.Should().ThrowAsync<InvalidOperationException>()).Which.Message
+            .Should().Contain("holds part of the redb schema").And.Contain("drop and create the database")
+            .And.NotContain("schema --upgrade");
+    }
+
+    private static int IndexOfOrEnd(string text, string value)
+    {
+        var index = text.IndexOf(value, StringComparison.Ordinal);
+        return index < 0 ? text.Length : index;
+    }
 
     public Task InitializeAsync()
     {

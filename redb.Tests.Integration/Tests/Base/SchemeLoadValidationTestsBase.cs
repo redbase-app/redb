@@ -12,7 +12,7 @@ namespace redb.Tests.Integration.Tests.Base;
 /// <para>
 /// The <b>reaction</b> to a mismatch is configurable via <c>ThrowOnSchemeMismatch</c>: by default
 /// <c>LoadAsync</c> returns <c>null</c> (so a soft-deleted object, scheme -10, reads as null — what
-/// soft-delete callers expect); with the flag set it throws. See docs/CACHING_FIXES_PLAN.md (S1).
+/// soft-delete callers expect); with the flag set it throws.
 /// </para>
 /// </summary>
 public abstract class SchemeLoadValidationTestsBase

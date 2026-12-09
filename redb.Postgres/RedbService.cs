@@ -175,6 +175,7 @@ public class RedbService : RedbServiceBase
     /// </summary>
     protected override async Task EnsurePvtModuleDeployedAsync()
     {
+        await EnsureServerSupportedAsync();
         await base.EnsurePvtModuleDeployedAsync();
 
         if (Configuration.CreateStringCollationIndex && Configuration.StringCollation is null)
@@ -212,7 +213,23 @@ public class RedbService : RedbServiceBase
     /// <inheritdoc />
     protected override async Task ExecuteSchemaScriptAsync(string sql)
     {
+        await EnsureServerSupportedAsync();
         await Context.ExecuteAsync(sql);
+    }
+
+    // Set once the server has passed the check: it is asked once per service, not at every module pass.
+    private bool _serverSupported;
+
+    /// <summary>
+    /// Refuses a server older than PostgreSQL 15 (<see cref="PostgresServerVersion"/>) with one message naming both
+    /// versions, before the creation script or the module pass reaches a statement the server cannot parse.
+    /// </summary>
+    private async Task EnsureServerSupportedAsync()
+    {
+        if (_serverSupported)
+            return;
+        PostgresServerVersion.EnsureSupported(await Context.ExecuteScalarAsync<string>(PostgresServerVersion.Query));
+        _serverSupported = true;
     }
 
     /// <inheritdoc />

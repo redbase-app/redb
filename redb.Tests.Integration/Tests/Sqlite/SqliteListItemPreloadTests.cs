@@ -9,7 +9,7 @@ using redb.SQLite.Pro.Extensions;
 namespace redb.Tests.Integration.Tests.Sqlite;
 
 /// <summary>
-/// Hand-out preload of list-item linked objects (tsum freeze, 2026-09-09): a production loop
+/// Hand-out preload of list-item linked objects (a production freeze, 2026-09-09): a production loop
 /// touching lazy Object on fresh items caused ~150 detached loads per second and, through the
 /// old getter, a process-wide freeze. With PreloadListItemLinkedObjects (default ON) the list
 /// provider resolves the linked objects in ONE batch at hand-out, so touching Object is a

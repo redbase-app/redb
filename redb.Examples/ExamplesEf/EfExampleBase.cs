@@ -7,7 +7,7 @@ using redb.Examples.Output;
 namespace redb.Examples.ExamplesEf;
 
 /// <summary>
-/// Base class of the EF Core twins of the examples (redb.Export/doc/PLAN_EF_BENCHMARK.md). A twin carries
+/// Base class of the EF Core twins of the examples. A twin carries
 /// the id of its redb example with the suffix <c>_ef</c>, works on the flat database through EF Core only,
 /// and returns the same result shape, so the runner prints both side by side.
 /// </summary>

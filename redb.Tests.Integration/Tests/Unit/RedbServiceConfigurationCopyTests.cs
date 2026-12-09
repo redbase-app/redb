@@ -35,6 +35,7 @@ public class RedbServiceConfigurationCopyTests
         var t when t == typeof(int) => 7,        // valid for every ranged int setting, the default of none
         var t when t == typeof(long) => 7L,
         var t when t == typeof(TimeSpan) => TimeSpan.FromMinutes(3),
+        var t when t == typeof(TimeSpan?) => TimeSpan.FromMinutes(3),
         var t when t == typeof(string) => "und-x-icu",   // a valid collation name, and a valid anything else
         var t when t.IsEnum => Enum.GetValues(t).Cast<object>().First(v => !v.Equals(current)),
         var t when t == typeof(JsonSerializationOptions) => new JsonSerializationOptions

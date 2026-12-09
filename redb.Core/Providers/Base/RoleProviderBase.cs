@@ -311,12 +311,14 @@ public abstract class RoleProviderBase : IRoleProvider
     // ============================================================
 
     /// <inheritdoc />
+    [System.Obsolete(RedbDeprecation.UserConfiguration)]
     public virtual async Task<long?> GetRoleConfigurationIdAsync(long roleId, CancellationToken cancellationToken = default)
     {
         return await Context.ExecuteScalarAsync<long?>(Sql.Roles_SelectConfigurationId(), new object[] { roleId }, cancellationToken);
     }
 
     /// <inheritdoc />
+    [System.Obsolete(RedbDeprecation.UserConfiguration)]
     public virtual async Task SetRoleConfigurationAsync(long roleId, long? configId, CancellationToken cancellationToken = default)
     {
         var result = await Context.ExecuteAsync(Sql.Roles_UpdateConfiguration(), new object[] { (object?)configId ?? DBNull.Value, roleId }, cancellationToken);

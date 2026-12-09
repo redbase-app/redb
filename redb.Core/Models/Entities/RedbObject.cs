@@ -16,8 +16,8 @@ namespace redb.Core.Models.Entities
     /// Inherits from base RedbObject for API unification.
     /// Implements typed interface IRedbObject&lt;TProps&gt; for type safety.
     /// 
-    /// Object saving uses ChangeTracking strategy by default -
-    /// compares with DB and updates only changed properties.
+    /// A save writes the Props by <see cref="Models.Configuration.RedbServiceConfiguration.PropsSaveStrategy"/>:
+    /// DeleteInsert by default; ChangeTracking (redb Pro) writes only the values that changed.
     /// </summary>
     /// <typeparam name="TProps">Type of object properties.</typeparam>
     public class RedbObject<TProps> : RedbObject, IRedbObject<TProps> where TProps : class, new()

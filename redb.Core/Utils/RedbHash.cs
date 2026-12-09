@@ -42,18 +42,18 @@ namespace redb.Core.Utils
             {
                 obj.ParentId?.ToString(inv) ?? NullMark,
                 obj.OwnerId.ToString(inv),
-                obj.Name ?? NullMark,
-                obj.Note ?? NullMark,
+                Escape(obj.Name, HeaderSeparators) ?? NullMark,
+                Escape(obj.Note, HeaderSeparators) ?? NullMark,
                 obj.Key?.ToString(inv) ?? NullMark,
                 obj.ValueLong?.ToString(inv) ?? NullMark,
-                obj.ValueString ?? NullMark,
+                Escape(obj.ValueString, HeaderSeparators) ?? NullMark,
                 obj.ValueGuid?.ToString("N") ?? NullMark,
                 obj.ValueBool?.ToString(inv) ?? NullMark,
                 obj.ValueDouble?.ToString("R", inv) ?? NullMark,
                 obj.ValueNumeric?.ToString("G29", inv) ?? NullMark,
                 DateCanon(obj.ValueDatetime),
                 obj.ValueBytes != null ? Convert.ToBase64String(obj.ValueBytes) : NullMark,
-                obj.ValueUnique ?? NullMark,
+                Escape(obj.ValueUnique, HeaderSeparators) ?? NullMark,
                 DateCanon(obj.DateBegin),
                 DateCanon(obj.DateComplete),
             };
@@ -124,6 +124,32 @@ namespace redb.Core.Utils
             // with that contract instead of throwing NRE on obj.GetType().
             if (obj is null) return null;
 
+            // The objects on the way from the root to this one. Reached again on the same way, an object is a cycle:
+            // the walk would never end and the stack overflow takes the process down. An object reached twice on
+            // different ways (one instance shared by two properties) is no cycle and hashes as before, as two copies.
+            var path = _walkPath ??= new HashSet<object>(ReferenceEqualityComparer.Instance);
+            if (!path.Add(obj))
+                throw new InvalidOperationException(
+                    $"The props of a redb object hold a reference cycle: an instance of '{obj.GetType().FullName}' is " +
+                    "reached again through its own properties. A nested class is stored as a tree of values and cannot " +
+                    "refer back to an object above it. Mark the back-reference [RedbIgnore], or link the objects as " +
+                    "RedbObject references, which are stored by id.");
+            try
+            {
+                return ComputeForWalkedObject(obj);
+            }
+            finally
+            {
+                path.Remove(obj);
+            }
+        }
+
+        /// <summary>The way of the current walk of <see cref="ComputeForObject"/>; the walk is synchronous.</summary>
+        [ThreadStatic]
+        private static HashSet<object>? _walkPath;
+
+        private static Guid? ComputeForWalkedObject(object obj)
+        {
             // A collection passed as the root (collection base-row hashes above all): reflecting
             // over the collection type's OWN properties degenerates the canon - List exposed only
             // Capacity|Count, long[] only Length&Co, so same-sized collections with different
@@ -155,10 +181,12 @@ namespace redb.Core.Utils
         /// <summary>
         /// The properties a type contributes to the hash, in canon order: by <see cref="HashSortKey"/>, then by the
         /// property name, both ordinal. A weak table, so a type of an unloadable module does not stay alive through it.
+        /// An indexer is not a field (the scheme sync and the value writer skip it) and has no value without an index.
         /// </summary>
         private static PropertyInfo[] HashedProperties(Type type)
             => HashedPropertiesByType.GetValue(type, static t => t
                 .GetProperties(BindingFlags.Public | BindingFlags.Instance)
+                .Where(p => p.GetIndexParameters().Length == 0)
                 .Where(p => !ShouldIgnoreForHash(p))  // Filter technical properties
                 .OrderBy(HashSortKey, StringComparer.Ordinal)
                 .ThenBy(p => p.Name, StringComparer.Ordinal)
@@ -198,8 +226,11 @@ namespace redb.Core.Utils
             var type = value.GetType();
 
             // Primitives and simple types: the invariant canon (culture-free, milliseconds for temporal values)
+            // A null property canonicalises to "" above, so an empty string takes a mark of its own.
+            if (value is string { Length: 0 })
+                return EmptyTextMark;
             if (IsPrimitiveOrSimple(type))
-                return ScalarCanon(value);
+                return ScalarCanon(value, PropertySeparators);
 
 
             // V4 (L.2, LAZY plan §4.1): a nested RedbObject is a REFERENCE. The parent hashes
@@ -244,14 +275,20 @@ namespace redb.Core.Utils
             var entries = new System.Collections.Generic.List<string>(dictionary.Count);
             foreach (System.Collections.DictionaryEntry entry in dictionary)
             {
+                // A key that is not a simple value (a tuple, a class) canonicalises through the serializer that writes
+                // it into _array_index: culture-free, and distinct for distinct keys. Its ToString() was the canon
+                // before: a class without its own ToString() gave the type name for every key, so a changed key kept
+                // the hash, and a tuple of a double or a date followed the culture of the node.
                 var keyStr = entry.Key == null ? "null"
-                    : IsPrimitiveOrSimple(entry.Key.GetType()) ? ScalarCanon(entry.Key)
-                    : entry.Key.ToString() ?? "null";
+                    : IsPrimitiveOrSimple(entry.Key.GetType()) ? ScalarCanon(entry.Key, KeySeparators)
+                    : Escape(RedbKeySerializer.SerializeObject(entry.Key, entry.Key.GetType()), KeySeparators)!;
                 string valStr;
                 if (entry.Value == null)
                     valStr = "null";
+                else if (entry.Value is "null")
+                    valStr = NullTextMark; // a null value canonicalises to "null"
                 else if (IsPrimitiveOrSimple(entry.Value.GetType()))
-                    valStr = ScalarCanon(entry.Value);
+                    valStr = ScalarCanon(entry.Value, ElementSeparators);
                 else if (entry.Value is IRedbObject dictRef)
                     valStr = $"{dictRef.Id}:{dictRef.Hash?.ToString("N")}"; // V4 (L.2): reference by its hash
                 else if (entry.Value is IRedbListItem dictListItem)
@@ -277,9 +314,17 @@ namespace redb.Core.Utils
                 {
                     elementHashes.Add("null");
                 }
+                else if (item is "null")
+                {
+                    elementHashes.Add(NullTextMark); // a null element canonicalises to "null"
+                }
+                else if (item is string { Length: 0 })
+                {
+                    elementHashes.Add(EmptyTextMark); // "[]" is the canon of an empty collection
+                }
                 else if (IsPrimitiveOrSimple(item.GetType()))
                 {
-                    elementHashes.Add(ScalarCanon(item));
+                    elementHashes.Add(ScalarCanon(item, ElementSeparators));
                 }
                 else if (item is IRedbObject itemRef)
                 {
@@ -310,11 +355,15 @@ namespace redb.Core.Utils
         /// Before this canon the values went through ToString(): sub-second digits were lost, so a save under
         /// ChangeTracking skipped a temporal property changed within the same second (BR-11, 2026-09-16).
         /// </summary>
-        private static string ScalarCanon(object value)
+        private static string ScalarCanon(object value, char[] separators)
         {
             var inv = CultureInfo.InvariantCulture;
             switch (value)
             {
+                case string text:
+                    return Escape(text, separators)!;
+                case char symbol:
+                    return Escape(symbol.ToString(), separators)!;
                 case decimal d:
                     // Strip trailing zeros (6450.000 == 6450.000000000000000000)
                     return d.ToString("G29", inv);
@@ -337,6 +386,65 @@ namespace redb.Core.Utils
                 default:
                     return value.ToString() ?? "";
             }
+        }
+
+        /// <summary>
+        /// The escape character of the canon: inside a string it precedes a separator or itself. A control character
+        /// (U+0001), not a backslash: a hash stored before the escaping was computed over the plain string, so a
+        /// value that held the escaped form as text ("a\,b") would hash, with a backslash, like the new value it was
+        /// changed to ("a,b"), and the change would be skipped. Business text does not hold U+0001, so the canon of
+        /// an escaped string matches no canon stored before, and a string with a backslash keeps its canon.
+        /// </summary>
+        private const char EscapeChar = '\u0001';
+
+        /// <summary>
+        /// The canon of an empty string where "" already stands for something else: a null class property
+        /// canonicalises to "", and a collection of one empty string would read "[]" like an empty one. An escaped
+        /// string never holds the escape character before anything but a separator or itself, so the mark is unique.
+        /// </summary>
+        private const string EmptyTextMark = "\u0001e";
+
+        /// <summary>
+        /// The canon of the string "null" where "null" stands for a null value: an element of a collection and a
+        /// dictionary value. Unique for the same reason as <see cref="EmptyTextMark"/>.
+        /// </summary>
+        private const string NullTextMark = "\u0001n";
+
+        /// <summary>Separators a string meets in the header canon: '|' joins the parts.</summary>
+        private static readonly char[] HeaderSeparators = { EscapeChar, '|' };
+
+        /// <summary>Separators a string meets as a class property value: '|' joins the properties.</summary>
+        private static readonly char[] PropertySeparators = { EscapeChar, '|' };
+
+        /// <summary>
+        /// Separators a string meets as an element of a collection or a dictionary value: ',' joins the elements and
+        /// the entries, '|' the properties of the class that holds the collection.
+        /// </summary>
+        private static readonly char[] ElementSeparators = { EscapeChar, '|', ',' };
+
+        /// <summary>Separators a dictionary key meets: those of an element and '=' between the key and its value.</summary>
+        private static readonly char[] KeySeparators = { EscapeChar, '|', ',', '=' };
+
+        /// <summary>
+        /// A string as it enters the canon: each separator of its place and the escape character itself get the escape
+        /// character in front. The canon joins values with separators and does not quote them, so before the escaping
+        /// "x|y" and "" hashed like "x" and "y|", and a ChangeTracking save of one over the other was skipped as
+        /// unchanged. A string with no separator of its place and no escape character is returned as it is: its canon,
+        /// and the hashes stored for it, stay what they were. Each place escapes only the separators that can split it,
+        /// so a comma in a class property keeps its canon.
+        /// </summary>
+        private static string? Escape(string? text, char[] separators)
+        {
+            if (text is null || text.IndexOfAny(separators) < 0)
+                return text;
+            var escaped = new StringBuilder(text.Length + 8);
+            foreach (var symbol in text)
+            {
+                if (Array.IndexOf(separators, symbol) >= 0)
+                    escaped.Append(EscapeChar);
+                escaped.Append(symbol);
+            }
+            return escaped.ToString();
         }
 
         private static string TemporalCanon(long ticks)

@@ -218,6 +218,8 @@ BEGIN
     --          of @distinct_on, and the wrapper keeps _rn = 1 ordered by _ord. Until 0.2.30 the first key only was
     --          partitioned, ranked by (SELECT 1), with the ordering applied outside, where a Props column does not
     --          resolve: TreeQuery(...).DistinctBy(x => x.IsActive) failed with "Invalid column name 'IsActive'".
+    -- 0.2.51 - sp_mark_for_deletion (30_soft_delete.sql): trash containers under an object of the deleted subtree move
+    --          to the root, so each is still scanned and purged on its own instead of being cascaded away with it.
     -- 0.2.50 - IX__values__array_parent_id is dropped where another unfiltered index led by _array_parent_id remains
     --          (IX__values__array_parent_index; 00_module_init.sql). No function changed.
     -- 0.2.49 - _schemes._version (00_module_init.sql): the version of the Props class last synchronised; the sync deletes
@@ -272,7 +274,7 @@ BEGIN
     --          _array_parent_id IS NOT NULL (the filtered covering index: 950 -> 160 ms on 200 thousand elements);
     --          what it cannot answer returns '--error: <text>' instead of NULL. The outer filter that fails to
     --          compile is refused; it used to be dropped (2026-11-02).
-    RETURN N'0.2.50';
+    RETURN N'0.2.51';
 END;
 GO
 

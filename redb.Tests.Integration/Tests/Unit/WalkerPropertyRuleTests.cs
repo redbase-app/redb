@@ -9,7 +9,7 @@ using redb.Core.Utils;
 namespace redb.Tests.Integration.Tests.Unit;
 
 /// <summary>
-/// Plan docs/V4/LISTITEM_OBJECT_WALKERS_AND_PRO_SYNC_LOAD_PLAN.md, item 4 (owner decision 2026-09-15: "as the save"). The
+/// The
 /// scheme and the save take every public instance property except <see cref="RedbIgnoreAttribute"/> and read it without
 /// a catch - a throwing getter fails the save. The graph walkers of a load read <c>[RedbIgnore]</c> properties too and
 /// swallowed whatever a getter threw. Now they walk the save's property set and let a getter's exception surface.

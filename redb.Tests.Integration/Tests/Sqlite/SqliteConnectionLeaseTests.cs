@@ -1,0 +1,15 @@
+using redb.Tests.Integration.Fixtures;
+using redb.Tests.Integration.Tests.Base;
+
+namespace redb.Tests.Integration.Tests.Sqlite;
+
+[Collection("Sqlite")]
+public class SqliteConnectionLeaseTests : ConnectionLeaseTestsBase
+{
+    public SqliteConnectionLeaseTests(SqliteFixture fixture) : base(fixture.ServiceProvider) { }
+
+    protected override string CreateProbeTableSql =>
+        "CREATE TABLE IF NOT EXISTS connection_lease_rows (tag TEXT NOT NULL)";
+
+    protected override bool AmbientLeaseCarriesTransaction => true;
+}

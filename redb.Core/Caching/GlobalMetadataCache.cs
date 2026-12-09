@@ -11,6 +11,7 @@ using Microsoft.Extensions.Logging;
 using redb.Core.Attributes;
 using redb.Core.Models.Contracts;
 using redb.Core.Models.Configuration;
+using redb.Core.Models.Entities;
 using redb.Core.Providers;
 
 namespace redb.Core.Caching;
@@ -37,7 +38,21 @@ internal class DomainCache
     // Scheme caching
     public readonly ConcurrentDictionary<string, IRedbScheme> SchemeByName = new();
     public readonly ConcurrentDictionary<long, IRedbScheme> SchemeById = new();
-    
+
+    // Structure trees built from the cached schemes (whole tree, and the children of a parent structure; null parent =
+    // the root nodes). They live and die with the scheme: every invalidation of a scheme drops its trees, so no caller
+    // can read a scheme again and keep building rows from the tree of its previous version.
+    public readonly ConcurrentDictionary<long, List<StructureTreeNode>> StructureTrees = new();
+    public readonly ConcurrentDictionary<(long SchemeId, long? ParentId), List<StructureTreeNode>> Subtrees = new();
+
+    public void ForgetTrees(long schemeId)
+    {
+        StructureTrees.TryRemove(schemeId, out _);
+        foreach (var key in Subtrees.Keys)
+            if (key.SchemeId == schemeId)
+                Subtrees.TryRemove(key, out _);
+    }
+
     // DB Type caching (redb types table)
     public readonly ConcurrentDictionary<string, long> TypeCache = new();
     public readonly ConcurrentDictionary<long, RedbTypeInfo> TypeById = new();
@@ -85,6 +100,8 @@ internal class DomainCache
         // Clear only scheme/type cache, NOT CLR Type Registry
         SchemeByName.Clear();
         SchemeById.Clear();
+        StructureTrees.Clear();
+        Subtrees.Clear();
         TypeCache.Clear();
         TypeById.Clear();
         // DO NOT clear CLR Type Registry - it's required for polymorphic deserialization
@@ -103,6 +120,8 @@ internal class DomainCache
     {
         SchemeByName.Clear();
         SchemeById.Clear();
+        StructureTrees.Clear();
+        Subtrees.Clear();
         TypeCache.Clear();
         TypeById.Clear();
         SchemeIdToClrType.Clear();
@@ -207,16 +226,23 @@ public class GlobalMetadataCache
         if (!GetCache().Enabled || scheme == null) return;
         
         var cache = GetCache();
+        // A scheme put over another version of itself (or over none) takes the place of the one its cached trees were
+        // built from: they go. The same version cached again keeps them.
+        if (!cache.SchemeById.TryGetValue(scheme.Id, out var previous) || previous.StructureHash != scheme.StructureHash)
+            cache.ForgetTrees(scheme.Id);
         cache.SchemeByName[scheme.Name] = scheme;
         cache.SchemeById[scheme.Id] = scheme;
     }
     
     /// <summary>
-    /// Invalidate scheme by ID.
+    /// Invalidate scheme by ID, with its structure trees.
     /// </summary>
     public void InvalidateScheme(long schemeId)
     {
         var cache = GetCache();
+        // The trees go even when the scheme itself is no longer cached: a tree kept past its scheme is the stale
+        // tree a save would build rows from after reading the scheme again.
+        cache.ForgetTrees(schemeId);
         if (cache.SchemeById.TryGetValue(schemeId, out var scheme))
         {
             cache.SchemeByName.TryRemove(scheme.Name, out _);
@@ -228,19 +254,59 @@ public class GlobalMetadataCache
     }
     
     /// <summary>
-    /// Invalidate scheme by name.
+    /// Invalidate scheme by name, with its structure trees.
     /// </summary>
     public void InvalidateScheme(string schemeName)
     {
         var cache = GetCache();
         if (cache.SchemeByName.TryGetValue(schemeName, out var scheme))
         {
+            cache.ForgetTrees(scheme.Id);
             cache.SchemeByName.TryRemove(schemeName, out _);
             cache.SchemeById.TryRemove(scheme.Id, out _);
             // Drop the per-domain scheme_id→Type projection (lazily re-derivable). Global name↔Type
             // (ClrSchemeTypeIndex) is a code fact and is NOT touched by per-domain invalidation.
             cache.SchemeIdToClrType.TryRemove(scheme.Id, out _);
         }
+    }
+
+    // ===== STRUCTURE TREES =====
+
+    /// <summary>Cached structure tree of a scheme; null when absent or the cache is disabled.</summary>
+    internal List<StructureTreeNode>? GetStructureTree(long schemeId)
+    {
+        var cache = GetCache();
+        return cache.Enabled && cache.StructureTrees.TryGetValue(schemeId, out var tree) ? tree : null;
+    }
+
+    internal void CacheStructureTree(long schemeId, List<StructureTreeNode> tree)
+    {
+        var cache = GetCache();
+        if (cache.Enabled)
+            cache.StructureTrees.TryAdd(schemeId, tree);
+    }
+
+    /// <summary>Cached children of a parent structure (null parent = the root nodes); null when absent.</summary>
+    internal List<StructureTreeNode>? GetSubtree(long schemeId, long? parentStructureId)
+    {
+        var cache = GetCache();
+        return cache.Enabled && cache.Subtrees.TryGetValue((schemeId, parentStructureId), out var subtree) ? subtree : null;
+    }
+
+    internal void CacheSubtree(long schemeId, long? parentStructureId, List<StructureTreeNode> subtree)
+    {
+        var cache = GetCache();
+        if (cache.Enabled)
+            cache.Subtrees.TryAdd((schemeId, parentStructureId), subtree);
+    }
+
+    /// <summary>Drops the structure trees of a scheme and keeps the scheme.</summary>
+    internal void InvalidateStructureTrees(long schemeId) => GetCache().ForgetTrees(schemeId);
+
+    internal (int Trees, int Subtrees) StructureTreeCounts()
+    {
+        var cache = GetCache();
+        return (cache.StructureTrees.Count, cache.Subtrees.Count);
     }
     
     // ===== DB TYPE CACHING =====

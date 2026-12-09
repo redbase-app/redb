@@ -39,7 +39,42 @@ namespace redb.Core.Data
         /// This ensures all operations use the same connection and transaction.
         /// </summary>
         Task<DbConnection> GetUnderlyingConnectionAsync(CancellationToken cancellationToken = default);
-        
+
+        /// <summary>
+        /// Lends the connection this redb connection works on for the caller's own commands, in the transaction
+        /// redb's commands run in: redb's explicit transaction (<see cref="BeginTransactionAsync"/>,
+        /// <see cref="ExecuteAtomicAsync(Func{Task}, CancellationToken)"/>), else the ambient
+        /// <see cref="System.Transactions.TransactionScope"/> (its one connection per database), else no transaction.
+        /// Build the commands with <see cref="RedbConnectionLease.CreateCommand"/>: it binds the transaction the
+        /// driver requires (SQLite always, SQL Server in an explicit transaction).
+        /// <para>
+        /// The lease enters the same command gates a redb command enters, so it is one command's hold: release it
+        /// with <c>await using</c> as soon as the commands are done. While it is held, redb on this connection or in
+        /// the same ambient transaction is refused at once. What the holder must never do is listed on
+        /// <see cref="RedbConnectionLease"/>.
+        /// </para>
+        /// <para>
+        /// The lease is on this connection only, so on the connection of the redb service the caller resolved. A named
+        /// redb service has a connection of its own; an explicit transaction belongs to the DI scope that began it, and a
+        /// connection of another scope lends its own connection outside that transaction. Inside a
+        /// <see cref="System.Transactions.TransactionScope"/> every scope of the same database lends the scope's
+        /// connection.
+        /// </para>
+        /// <para>
+        /// For a long-lived owner of the connection (EF Core, PostgreSQL COPY, SqlBulkCopy) use
+        /// <see cref="GetUnderlyingConnectionAsync"/> instead: it holds no gate, so its work and redb's must run
+        /// strictly one after the other.
+        /// </para>
+        /// <para>
+        /// The default body throws <see cref="NotSupportedException"/>: a connection outside the redb providers
+        /// has to lend its connection itself.
+        /// </para>
+        /// </summary>
+        /// <param name="cancellationToken">Cancels opening the connection.</param>
+        Task<RedbConnectionLease> LeaseAsync(CancellationToken cancellationToken = default)
+            => throw new NotSupportedException(
+                $"{GetType().FullName} does not lend its connection: implement IRedbConnection.LeaseAsync.");
+
         // === QUERY METHODS ===
         
         /// <summary>

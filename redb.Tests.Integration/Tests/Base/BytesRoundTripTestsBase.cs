@@ -5,7 +5,7 @@ using redb.Core.Models.Entities;
 namespace redb.Tests.Integration.Tests.Base;
 
 /// <summary>
-/// The byte matrix from docs/BUG_BYTES_FREE_JSON_PROJECTION.md as a permanent suite: the
+/// A byte matrix of the Props and projection read paths as a permanent suite: the
 /// report's repro was a manual run against published 3.7.2 packages, and five of six Free
 /// cells were broken (a byte[] property classified as a Byte collection; PG emitting hex
 /// instead of base64; MSSQL silently dropping value_bytes on write). Running on all six

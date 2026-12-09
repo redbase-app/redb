@@ -1,8 +1,8 @@
 # RedBase Roadmap
 
-This document tracks what RedBase ships today, what is coming next, and the long-term direction for both the open-source (Apache 2.0) and Pro editions.
+This document tracks what RedBase ships today and what is coming next.
 
-It is intentionally high-level. Day-to-day changes live in [CHANGELOG.md](CHANGELOG.md); detailed design notes for individual features live under docs/.
+It is intentionally high-level. Day-to-day changes live in [CHANGELOG.md](CHANGELOG.md).
 
 > **Editions in one sentence**
 >
@@ -74,17 +74,17 @@ It is intentionally high-level. Day-to-day changes live in [CHANGELOG.md](CHANGE
 
 ### Soft-delete with background purge
 
-A first-class **Recycle Bin** model lives in `IObjectStorageProvider` and `IBackgroundDeletionService` — not a `_deleted = true` flag bolted on, but a real two-phase delete pipeline.
+A two-phase delete lives in `IObjectStorageProvider` and `IBackgroundDeletionService` — not a `_deleted = true` flag bolted on: the request marks, a later purge removes the rows. Nothing restores from the trash; a mark is final.
 
-- OK — `SoftDeleteAsync(ids | objects, [user], [trashParentId])` — atomically creates a **trash container** object, moves the targets *and their full descendant subtrees* underneath it, **and reassigns their `_id_scheme` to the reserved `@@__deleted` scheme (id `-10`)**. Returns a `DeletionMark(TrashId, MarkedCount)`. The application can show the user a "Deleted N items — Undo" toast instantly.
-- OK — **Marked rows disappear from all normal queries automatically.** Because `Query<TProps>()`, `Tree<TProps>()`, aggregations and window queries all filter by `_id_scheme = <user scheme>`, soft-deleted objects are invisible the moment marking commits — no `WHERE _deleted = false` glue in every query, no orphaned references in hot paths.
-- OK — **Marking 1 000 deeply-linked objects no longer means scanning a thousand FK cascades on the request thread.** The mark step is a single SQL function (`mark_for_deletion`) that re-parents and re-schemes via CTE; physical row removal (with all the `_values` / `_permissions` / FK clean-up cost) happens later in the purge worker, in batches.
-- OK — `DeleteWithPurgeAsync(ids, batchSize, IProgress<PurgeProgress>, …)` — mark + physically purge in batches with a progress callback, cancellable. Suitable for "Empty Recycle Bin" UX.
-- OK — `IBackgroundDeletionService` — queue-backed fire-and-forget pipeline. Marking returns immediately; physical purge runs on a background worker against a **separate DB connection** so it never blocks the request thread. Progress (`Pending` / `Running` / `Completed`) is persisted **in the trash object itself** — survives process restarts and is **cluster-safe**: any node can pick up an in-progress purge job because all state lives in the database, not in the marking node's memory.
-- OK — `GetProgressAsync(trashId)` and `GetUserActiveProgressAsync(userId)` — query live or recent deletion jobs from any node, no shared in-memory state required.
-- OK — Configurable `trashParentId` — multiple parallel trash containers per tenant / per user / per workflow are supported out of the box.
+- OK — `SoftDeleteAsync(ids | objects, [user], [trashParentId])` — atomically creates a **trash container** object, moves the targets *and their full descendant subtrees* underneath it, **and reassigns their `_id_scheme` to the reserved `@@__deleted` scheme (id `-10`)**. Returns a `DeletionMark(TrashId, MarkedCount)` at once.
+- OK — **Marked rows disappear from all normal queries automatically.** Because `Query<TProps>()`, `Tree<TProps>()`, aggregations and window queries all filter by `_id_scheme = <user scheme>`, soft-deleted objects are invisible the moment marking commits — no `WHERE _deleted = false` glue in every query.
+- OK — **Marking 1 000 deeply-linked objects does not mean a thousand FK cascades on the request thread.** The mark is one database call that re-parents and re-schemes the rows; physical row removal (with all the `_values` / `_permissions` / FK clean-up cost) happens later in the purge, in portions.
+- OK — `DeleteWithPurgeAsync(ids, batchSize, IProgress<PurgeProgress>, …)` — mark + physically purge in portions with a progress callback, cancellable.
+- OK — `IBackgroundDeletionService` — marking returns immediately; a background worker polls the database for trash containers and purges them in portions on its own connection, so the purge never blocks the request thread. Progress (`Pending` / `Running` / `Completed`) is persisted **in the trash object itself** — it survives process restarts and is **cluster-safe**: any node can pick up a pending or stalled purge because all state lives in the database, not in the marking node's memory.
+- OK — `GetProgressAsync(trashId)` and `GetUserActiveProgressAsync(userId)` — query live deletion jobs from any node, no shared in-memory state required.
+- OK — Configurable `trashParentId` — the trash container can be placed under an object of the application's choice.
 
-This is the "elegant" path most apps want: a familiar Recycle Bin UX (mark → undo → purge → progress) with zero glue code, persistent progress, no background-job framework dependency, and — critically — **no FK-cascade latency tax on the user-facing delete call**.
+The result: a delete call that only marks, persistent progress, no background-job framework dependency, and **no FK-cascade latency tax on the user-facing delete call**.
 
 ### Lists
 
@@ -140,20 +140,16 @@ RedbPrimitive<long>                        // PLANNED
 RedbPrimitive<string>                      // PLANNED
 ```
 
-- SQL layer: **OK** — new `Array`, `Dictionary`, `JsonDocument`, `XDocument` types in `_types`; `_schemes._type` column added; storage hierarchy via the system `@@_value` structure. See docs/dict/DICTIONARY_ARRAY_IMPLEMENTATION.md.
+- SQL layer: **OK** — new `Array`, `Dictionary`, `JsonDocument`, `XDocument` types in `_types`; `_schemes._type` column added; storage hierarchy via the system `@@_value` structure.
 - .NET layer: **WIP** — serializer, query builder and materialiser updates.
 
 ### Direct nested collections — PLANNED
 
 Today, `Dictionary<K, V[]>`, `List<List<T>>`, `T[][]` and `T[,]` require a wrapper class. The plan is to lift this restriction so nested collections work out of the box.
 
-Tracked in docs/dict/NESTED_COLLECTIONS_LIMITATIONS.md.
-
 ### Custom scheme names — PLANNED
 
 Restore first-class support for `[RedbScheme("MyName")]` as the actual scheme identifier (currently `Alias` is cosmetic and the FQN is always used). Includes a one-shot migration that renames an existing FQN-named scheme to its custom name on first sync.
-
-Tracked in docs/dict/SCHEME_NAMING_ANALYSIS.md.
 
 ### JSON and XML documents — PLANNED
 
@@ -196,54 +192,26 @@ var stats  = await query.SelectPath(new {
 
 ### Algorithm
 
-A **single CTE** with cumulative path tracking and early pruning. One algorithm covers JSON, XML, arrays and dictionaries — no per-shape special cases, no JOIN chains, no `jsonb_path_query` fallbacks. Full design in docs/dict/PATH_QUERY_API_PLAN.md.
+A **single CTE** with cumulative path tracking and early pruning. One algorithm covers JSON, XML, arrays and dictionaries — no per-shape special cases, no JOIN chains, no `jsonb_path_query` fallbacks.
 
 ---
 
-## 4. Open-sourcing today's Pro features
-
-Several capabilities that currently live in `redb.Postgres.Pro` / `redb.MSSql.Pro` will be moved to the open-source providers. This is a deliberate shift: the OSS edition should be capable of running serious production workloads on its own.
-
-| Capability | Today | Plan |
-|---|---|---|
-| Optimised SQL generation (`ProSqlBuilderBase`, `ProFilterExpressionParser`) | Pro only | **PLANNED → OSS** |
-| Change-tracking save strategy (`PropsSaveStrategy.ChangeTracking`) | Pro only | **PLANNED → OSS** |
-| Schema migrations (`redb.Core.Pro/Migration`) | Pro only | **PLANNED → OSS** |
-| Pro lazy props loader | Pro only | **PLANNED → OSS** (basic version) |
-
-No timeline commitment yet — these move once the API has stabilised and the test coverage in `redb.Tests.Integration` covers both code paths.
-
----
-
-## 5. What stays Pro
-
-After the migration above, the Pro edition focuses on **performance for large object graphs** and **operational tooling**. The OSS edition will remain fully usable on its own; Pro is for teams that need the extra throughput.
-
-- **Parallel materialisation** — `ProPropsMaterializer` / `ProLazyPropsLoader`: parallel hydration of large object graphs and list results across CPU cores. Significant speed-up on wide objects (10+ array/dictionary props).
-- **Tree-diff on `_values`** — server-side incremental change detection for tree updates, so saving a large tree writes only the rows that actually changed (instead of replacing the subtree).
-- License management and telemetry hooks.
-
-These features are deeply tied to the parallelisation primitives and incremental-write infrastructure, and are unlikely to be open-sourced.
-
----
-
-## 6. Research and longer-term ideas
+## 4. Research and longer-term ideas
 
 Things we are looking at, with no commitment yet:
 
-- RESEARCH — More LLM-friendly schema discovery: `redb.CLI` emitting a machine-readable scheme catalogue suitable for prompt grounding (see docs/LLM_DISCOVERY_AND_TRAINING.md).
-- RESEARCH — Cluster mode for high-concurrency writes — builds on the existing per-connection cache domains; adds coordinated invalidation across nodes (see docs/CLUSTER_CONCURRENCY_PLAN.md).
-- RESEARCH — Native `Include` for `RedbObject` graph navigation across schemes (see docs/INCLUDE_REDBOBJECT_PLAN.md).
-- RESEARCH — `Where` expressions over tree shape (not just data) and `LINQ-over-tree` syntactic sugar (see docs/TreeLinqDemo.md).
+- RESEARCH — More LLM-friendly schema discovery: `redb.CLI` emitting a machine-readable scheme catalogue suitable for prompt grounding.
+- RESEARCH — Cluster mode for high-concurrency writes — builds on the existing per-connection cache domains; adds coordinated invalidation across nodes.
+- RESEARCH — Native `Include` for `RedbObject` graph navigation across schemes.
+- RESEARCH — `Where` expressions over tree shape (not just data) and `LINQ-over-tree` syntactic sugar.
 
 ---
 
-## 7. How to influence this roadmap
+## 5. How to influence this roadmap
 
 - Open a GitHub issue describing the use case (not just the feature) — concrete user stories shape priority.
-- Pro customers can request items via their support channel.
-- Connector roadmap for `redb.Route` lives in the [redbase-app/redb-route](https://github.com/redbase-app/redb-route) repo — see its `CONNECTORS_ROADMAP.md`.
+- Connector roadmap for `redb.Route` lives in the [redbase-app/redb-route](https://github.com/redbase-app/redb-route) repo.
 
 ---
 
-*Last updated: 2026-05*
+*Last updated: 2026-12*

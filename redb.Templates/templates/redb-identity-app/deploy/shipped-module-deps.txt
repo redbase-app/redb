@@ -1,14 +1,18 @@
-# Assemblies the worker of redb-identity-full:4.8.0 already provides. A module dependency present here is
+# Assemblies the worker of redb-identity-full:4.8.1 already provides. A module dependency present here is
 # NOT packed into the .tpkg; every other dependency travels inside the package.
 #
 # Two sources:
 #   - the Tsak worker itself: /app/worker/*.dll and /app/worker/Libs/shared/*.dll of the image (the same set
-#     as redb-tsak-worker:4.8.0);
+#     as redb-tsak-worker:4.8.1), and the ASP.NET Core shared-framework assemblies of its base image that this
+#     list carries (Microsoft.Extensions.*, System.Diagnostics.EventLog, System.Security.Cryptography.Pkcs): the
+#     worker binds them from /usr/share/dotnet/shared, and a copy inside the package would give ILogger,
+#     IConfiguration or IOptions a second type identity;
 #   - the redb.Identity modules loaded in that worker: redb.Identity.Contracts.dll comes from the
 #     identity.contracts carrier, one copy per process. A second copy inside this package would be a second
 #     type identity, and every contract type the module exchanges with Identity would stop matching.
 #
-# Regenerate the worker part when the image changes:
+# Regenerate the worker part when the image changes: the command gives the /app/worker part; merge it in and keep
+# the shared-framework entries the list already has.
 #   docker run --rm --entrypoint sh ghcr.io/redbase-app/redb-identity-full:<version> -c "ls /app/worker/*.dll /app/worker/Libs/shared/*.dll" | sed "s|.*/||" | sort -u
 #
 # Provided by the redb.Identity modules:

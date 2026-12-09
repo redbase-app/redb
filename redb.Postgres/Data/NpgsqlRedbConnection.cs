@@ -27,7 +27,7 @@ namespace redb.Postgres.Data
         private bool _disposed = false;
         public bool IsDisposed => _disposed;
 
-        // Commands and teardown share ONE exclusion (CommandGate, tsum garage report
+        // Commands and teardown share ONE exclusion (CommandGate, a production report
         // 2026-09-11): a single NpgsqlRedbConnection wraps ONE physical connection and is NOT
         // thread-safe. Two concurrent commands fail fast with a clear message; a command after
         // teardown began is refused with ObjectDisposedException (the lazy loader falls back
@@ -151,6 +151,29 @@ namespace redb.Postgres.Data
                 return entry.Connection;
             }
             return await GetOpenConnectionAsync(cancellationToken);
+        }
+
+        /// <inheritdoc />
+        public async Task<RedbConnectionLease> LeaseAsync(CancellationToken cancellationToken = default)
+        {
+            // One command's hold, as every command of this wrapper takes it: this wrapper's gate, and inside an ambient
+            // transaction the lease on the transaction's connection. Both are left when the lease is given back.
+            var command = EnterCommand();
+            try
+            {
+                var connection = await GetOpenConnectionAsync(cancellationToken);
+                // An enlisted connection (ambient) needs no transaction object; Npgsql runs every command in the
+                // connection's transaction, the object is given for the holder's own driver APIs.
+                var transaction = _currentTransaction is { IsActive: true } explicitTransaction
+                    ? explicitTransaction.NpgsqlTransaction
+                    : null;
+                return new RedbConnectionLease(connection, transaction, command.Dispose);
+            }
+            catch
+            {
+                command.Dispose();
+                throw;
+            }
         }
 
         private async Task<NpgsqlConnection> GetOpenConnectionAsync(CancellationToken cancellationToken = default)

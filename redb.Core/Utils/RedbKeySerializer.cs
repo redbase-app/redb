@@ -1,7 +1,9 @@
 using System;
 using System.Globalization;
 using System.Text;
+using System.Reflection;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace redb.Core.Utils;
 
@@ -91,51 +93,76 @@ public static class RedbKeySerializer
             
         // Complex keys (Tuple, custom classes) - Base64-encoded JSON
         // Base64 avoids escaping issues when key is used in JSON facet filters
-        string json;
-        
-        // ValueTuple requires special handling - System.Text.Json doesn't serialize it by default
-        if (IsValueTuple(keyType))
-        {
-            json = SerializeValueTuple(key, keyType);
-        }
-        else
-        {
-            json = JsonSerializer.Serialize(key, keyType);
-        }
-        
+        var json = JsonSerializer.Serialize(key, keyType, KeyJsonOptions);
         return Convert.ToBase64String(Encoding.UTF8.GetBytes(json));
     }
-    
+
     /// <summary>
-    /// Check if type is ValueTuple
+    /// The options for the JSON of a complex key: the defaults plus <see cref="ValueTupleFieldsConverterFactory"/>.
+    /// System.Text.Json writes no fields, and a ValueTuple has nothing but fields: without the converter a ValueTuple
+    /// anywhere in a key (the key itself, a field of it, the <c>Rest</c> of a tuple of eight or more fields, an item of a
+    /// <c>Tuple&lt;&gt;</c>, a property of a key class) was written as <c>{}</c>, and keys differing only there gave one
+    /// text. A key with no ValueTuple in it gives the text it always gave.
     /// </summary>
+    private static readonly JsonSerializerOptions KeyJsonOptions = new()
+    {
+        Converters = { new ValueTupleFieldsConverterFactory() }
+    };
+
+    /// <summary>A ValueTuple of any arity, the one-field <c>ValueTuple&lt;T1&gt;</c> that ends a <c>Rest</c> chain included.</summary>
     private static bool IsValueTuple(Type type)
-    {
-        if (!type.IsGenericType) return false;
-        var genericDef = type.GetGenericTypeDefinition();
-        return genericDef == typeof(ValueTuple<,>) ||
-               genericDef == typeof(ValueTuple<,,>) ||
-               genericDef == typeof(ValueTuple<,,,>) ||
-               genericDef == typeof(ValueTuple<,,,,>) ||
-               genericDef == typeof(ValueTuple<,,,,,>) ||
-               genericDef == typeof(ValueTuple<,,,,,,>) ||
-               genericDef == typeof(ValueTuple<,,,,,,,>);
-    }
-    
+        => type.IsValueType
+           && type.IsGenericType
+           && type.FullName?.StartsWith("System.ValueTuple`", StringComparison.Ordinal) == true;
+
     /// <summary>
-    /// Serialize ValueTuple to JSON manually (System.Text.Json doesn't support it)
+    /// Writes a ValueTuple as the object of its fields by name, each value by its runtime type, the way a
+    /// <c>Dictionary&lt;string, object?&gt;</c> of the fields was written before, so a tuple of up to seven fields with no
+    /// nested tuple keeps its text. Reads each field by its declared type; a field missing from the text, or a stored
+    /// <c>{}</c>, reads as the field's default, as it did before.
     /// </summary>
-    private static string SerializeValueTuple(object tuple, Type tupleType)
+    private sealed class ValueTupleFieldsConverterFactory : JsonConverterFactory
     {
-        var fields = tupleType.GetFields();
-        var dict = new Dictionary<string, object?>();
-        
-        foreach (var field in fields)
+        public override bool CanConvert(Type typeToConvert) => IsValueTuple(typeToConvert);
+
+        public override JsonConverter CreateConverter(Type typeToConvert, JsonSerializerOptions options)
+            => (JsonConverter)Activator.CreateInstance(typeof(ValueTupleFieldsConverter<>).MakeGenericType(typeToConvert))!;
+    }
+
+    private sealed class ValueTupleFieldsConverter<T> : JsonConverter<T>
+    {
+        private static readonly FieldInfo[] Fields = typeof(T).GetFields();
+
+        public override void Write(Utf8JsonWriter writer, T value, JsonSerializerOptions options)
         {
-            dict[field.Name] = field.GetValue(tuple);
+            writer.WriteStartObject();
+            foreach (var field in Fields)
+            {
+                writer.WritePropertyName(field.Name);
+                var fieldValue = field.GetValue(value);
+                if (fieldValue == null)
+                    writer.WriteNullValue();
+                else
+                    JsonSerializer.Serialize(writer, fieldValue, fieldValue.GetType(), options);
+            }
+            writer.WriteEndObject();
         }
-        
-        return JsonSerializer.Serialize(dict);
+
+        public override T Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
+        {
+            using var document = JsonDocument.ParseValue(ref reader);
+            var root = document.RootElement;
+            if (root.ValueKind != JsonValueKind.Object)
+                throw new JsonException($"A {typeof(T)} key part must be a JSON object, got {root.ValueKind}.");
+
+            var args = new object?[Fields.Length];
+            for (int i = 0; i < Fields.Length; i++)
+            {
+                if (root.TryGetProperty(Fields[i].Name, out var element))
+                    args[i] = element.Deserialize(Fields[i].FieldType, options);
+            }
+            return (T)Activator.CreateInstance(typeof(T), args)!;
+        }
     }
     
     /// <summary>
@@ -217,35 +244,7 @@ public static class RedbKeySerializer
             
         // Complex keys (Tuple, custom classes) - Base64-encoded JSON
         var json = Encoding.UTF8.GetString(Convert.FromBase64String(arrayIndex));
-        
-        // ValueTuple requires special handling
-        if (IsValueTuple(keyType))
-        {
-            return DeserializeValueTuple(json, keyType);
-        }
-        
-        return JsonSerializer.Deserialize(json, keyType);
-    }
-    
-    /// <summary>
-    /// Deserialize JSON to ValueTuple manually
-    /// </summary>
-    private static object DeserializeValueTuple(string json, Type tupleType)
-    {
-        var dict = JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(json)!;
-        var fields = tupleType.GetFields();
-        var args = new object?[fields.Length];
-        
-        for (int i = 0; i < fields.Length; i++)
-        {
-            var field = fields[i];
-            if (dict.TryGetValue(field.Name, out var element))
-            {
-                args[i] = JsonSerializer.Deserialize(element.GetRawText(), field.FieldType);
-            }
-        }
-        
-        return Activator.CreateInstance(tupleType, args)!;
+        return JsonSerializer.Deserialize(json, keyType, KeyJsonOptions);
     }
     
     /// <summary>

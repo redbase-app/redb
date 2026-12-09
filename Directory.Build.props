@@ -1,6 +1,6 @@
 <Project>
   <PropertyGroup>
-    <Version>4.8.0</Version>
+    <Version>4.8.1</Version>
     <Authors>RedBase</Authors>
     <Company>RedBase</Company>
     <Copyright>Copyright (c) 2024-2026 RedBase</Copyright>
@@ -29,7 +29,7 @@
   <PropertyGroup Condition="!$(MSBuildProjectName.EndsWith('.Pro')) AND '$(MSBuildProjectName)' != 'redb.Licensing'">
     <PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>
   </PropertyGroup>
-  <!-- Pro / Licensing: commercial license file is shipped with the package. -->
+  <!-- Pro packages ship the LICENSE-PRO.txt file. -->
   <PropertyGroup Condition="$(MSBuildProjectName.EndsWith('.Pro')) OR '$(MSBuildProjectName)' == 'redb.Licensing'">
     <PackageLicenseFile>LICENSE-PRO.txt</PackageLicenseFile>
   </PropertyGroup>

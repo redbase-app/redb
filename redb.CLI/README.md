@@ -70,6 +70,10 @@ redb init -p sqlite -c "Data Source=app.db"
 | `--connection` | `-c` | Yes | ADO.NET connection string |
 | `--verbose` | `-v` | No | Show detailed output |
 
+On SQL Server the script runs batch by batch, each committed on its own. When it fails in the middle, the database keeps
+part of the schema; `redb init` says so, and the remedy is to drop and create the database, then run `redb init` again.
+An upgrade cannot complete such a schema.
+
 ### `schema` — Export Schema Script
 
 Outputs the full SQL initialization script to a file or stdout. Useful for DBA review or CI/CD pipelines.
@@ -119,6 +123,12 @@ redb export -p postgres -c "..." -o test.redb --dry-run
 
 The file carries the previous names of renamed schemes and properties (`[RedbRename]`, `RedbScheme.RenamedFrom`), with
 `--schemes` those of the exported schemes. A file written before this history existed imports with none.
+
+The file also carries the history of the data migrations applied to the database (redb Pro, `_migrations`), with
+`--schemes` that of the exported schemes, so a migration run after the import does not apply them a second time. A file
+written by an earlier version carries no such history: it imports as before, and the import warns that the migrations
+already in the data are unknown to the target. Export the source again, or check which migrations the data has, before
+running migrations on it. `import --clean` also clears the target's own history, so none of it outlives its data.
 
 Before it reads anything, the export checks that the source database has the schema of this CLI's redb version. An
 older one stops with `RedbSchemaOutdatedException`: upgrade it with `redb schema --upgrade` (SQLite: `redb init -p

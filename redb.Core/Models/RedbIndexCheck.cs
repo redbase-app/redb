@@ -190,17 +190,40 @@ namespace redb.Core.Models
         public IEnumerable<RedbIndexFinding> Repairable => Findings.Where(f => f.State != RedbIndexState.Differs);
     }
 
+    /// <summary>
+    /// A place in <c>_values</c> that holds more than one row where a unique index allows one: the index, the object, the
+    /// structure and how many rows. Found by <see cref="IRedbService.RepairBaseIndexesAsync"/> before it builds.
+    /// </summary>
+    public sealed record RedbIndexDuplicate(string Index, long ObjectId, long StructureId, long Rows)
+    {
+        public override string ToString() => $"{Index}: object {ObjectId}, structure {StructureId}, {Rows} rows";
+    }
+
     /// <summary>What <see cref="IRedbService.RepairBaseIndexesAsync"/> did.</summary>
     public sealed class RedbIndexRepairResult
     {
+        /// <summary>A result with no duplicate rows found (the constructor of 4.8.0).</summary>
         public RedbIndexRepairResult(IReadOnlyList<string> built, IReadOnlyList<RedbIndexFinding> notBuilt,
             IReadOnlyList<string> statements, string? reason)
+            : this(built, notBuilt, statements, reason, null)
+        {
+        }
+
+        public RedbIndexRepairResult(IReadOnlyList<string> built, IReadOnlyList<RedbIndexFinding> notBuilt,
+            IReadOnlyList<string> statements, string? reason, IReadOnlyList<RedbIndexDuplicate>? duplicates)
         {
             Built = built;
             NotBuilt = notBuilt;
             Statements = statements;
             Reason = reason;
+            Duplicates = duplicates ?? Array.Empty<RedbIndexDuplicate>();
         }
+
+        /// <summary>
+        /// The rows that kept a unique index from being built: for each such index, the places that hold more than one
+        /// row (at most 100 per index). The repair deletes nothing; those indexes are in <see cref="NotBuilt"/>.
+        /// </summary>
+        public IReadOnlyList<RedbIndexDuplicate> Duplicates { get; }
 
         /// <summary>Names of the indexes built (an INVALID one dropped and built again).</summary>
         public IReadOnlyList<string> Built { get; }

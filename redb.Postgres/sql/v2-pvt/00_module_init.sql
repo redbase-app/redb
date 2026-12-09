@@ -24,7 +24,7 @@
 -- psql goes on after an error unless told to stop: run the script with -v ON_ERROR_STOP=1.
 DO $$
 DECLARE
-    _own      constant text := '0.7.33';
+    _own      constant text := '0.7.34';
     _deployed text;
     _core     text;
     _compat   text;

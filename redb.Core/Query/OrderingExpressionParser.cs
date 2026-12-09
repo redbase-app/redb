@@ -270,7 +270,11 @@ public class OrderingExpressionParser : IOrderingExpressionParser
             MemberExpression member when member.Member is System.Reflection.PropertyInfo propInfo => 
                 ExtractPropertyFromMember(member, isBaseField),
                 
-            _ => throw new ArgumentException($"Expression must be a property access, conditional, or binary comparison, got {expression.GetType().Name}")
+            _ => throw new ArgumentException(
+                "An ordering or DistinctBy key must be a property (x.Price, x.Address.City, a whole collection " +
+                "such as x.Tags), a ternary over such properties or a comparison of one. A dictionary entry " +
+                "(x.Codes[\"key\"]), a list element or a method call cannot be such a key; got " +
+                $"{expression.NodeType} ({expression.GetType().Name}): {expression}.")
         };
     }
 

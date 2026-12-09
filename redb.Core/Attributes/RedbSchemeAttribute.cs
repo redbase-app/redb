@@ -22,7 +22,7 @@ namespace redb.Core.Attributes
         /// type name, and the first match is renamed in place (the scheme id, and therefore all objects
         /// and structures, are untouched). Because an older binary would not find the scheme under its
         /// new name and would create a second one, every consumer of the database must be updated
-        /// together. See docs/SCHEME_EXPLICIT_NAME_PLAN.md.
+        /// together.
         /// </para>
         /// <para>
         /// Must follow C# identifier rules — Latin letters, digits, <c>_</c>, <c>.</c> and <c>+</c>,
@@ -33,7 +33,7 @@ namespace redb.Core.Attributes
         /// <b>Multi-node note.</b> The name (and alias) live in this attribute — in code — so changing
         /// them means a redeploy, which restarts every node and rebuilds each process's static scheme
         /// caches fresh. Cross-node consistency is achieved by that restart; there is no online rename
-        /// on live nodes without restart, and it is not supported. See docs/CACHING_FIXES_PLAN.md (C2).
+        /// on live nodes without restart, and it is not supported.
         /// </para>
         /// </summary>
         public string? Name { get; set; }

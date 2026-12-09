@@ -28,6 +28,7 @@ public sealed class ExportService
     private long _listItemsCount;
     private long _schemesCount;
     private long _structuresCount;
+    private long _migrationsCount;
     private long _objectsCount;
     private long _permissionsCount;
     private long _valuesCount;
@@ -76,7 +77,7 @@ public sealed class ExportService
 
         // Before anything is read: a source of another schema than this build's stops here with the exceptions of a
         // service start, a newer one always (the file would leave out what this build does not know).
-        await SchemaGate.CheckSourceAsync(_provider, ct);
+        var sourceSchema = await SchemaGate.CheckSourceAsync(_provider, ct);
 
         if (dryRun)
         {
@@ -121,6 +122,7 @@ public sealed class ExportService
                 {
                     Provider = _provider.Name,
                     ExportedAt = startTime,
+                    SourceSchema = sourceSchema,
                     SchemeIds = schemeIds ?? []
                 };
                 await writer.WriteLineAsync(JsonSerializer.Serialize(header, JsonOptions));
@@ -130,6 +132,7 @@ public sealed class ExportService
                 await ExportListsAsync(writer, ct);
                 await ExportSchemesAsync(writer, schemeIds, ct);
                 await ExportStructuresAsync(writer, schemeIds, ct);
+                await ExportMigrationsAsync(writer, schemeIds, ct);
                 await ExportRolesAsync(writer, ct);
                 await ExportUsersAsync(writer, ct);
                 await ExportUserRolesAsync(writer, ct);
@@ -154,6 +157,7 @@ public sealed class ExportService
                     TotalListItems = _listItemsCount,
                     TotalSchemes = _schemesCount,
                     TotalStructures = _structuresCount,
+                    TotalMigrations = _migrationsCount,
                     TotalObjects = _objectsCount,
                     TotalPermissions = _permissionsCount,
                     TotalValues = _valuesCount,
@@ -186,6 +190,7 @@ public sealed class ExportService
             Console.WriteLine($"  ListItems:   {_listItemsCount:N0}");
             Console.WriteLine($"  Schemes:     {_schemesCount:N0}");
             Console.WriteLine($"  Structures:  {_structuresCount:N0}");
+            Console.WriteLine($"  Migrations:  {_migrationsCount:N0}");
             Console.WriteLine($"  Objects:     {_objectsCount:N0}");
             Console.WriteLine($"  Permissions: {_permissionsCount:N0}");
             Console.WriteLine($"  Values:      {_valuesCount:N0}");
@@ -523,6 +528,50 @@ public sealed class ExportService
         LogCount("Structures", _structuresCount);
     }
 
+    /// <summary>
+    /// The history of the data migrations applied to the exported schemes. Without it an application that runs its
+    /// migrations at start applied every one of them again to the imported values, which already had them.
+    /// </summary>
+    private async Task ExportMigrationsAsync(StreamWriter writer, long[]? schemeIds, CancellationToken ct)
+    {
+        Log("Exporting migration history...");
+
+        await using var cmd = _provider.Connection.CreateCommand();
+        var filter = schemeIds?.Length > 0
+            ? $"WHERE _scheme_id IN ({string.Join(",", schemeIds)})"
+            : "";
+        cmd.CommandText = $@"
+            SELECT _id, _migration_id, _scheme_id, _structure_id, _property_name, _expression_hash,
+                   _migration_type, _applied_at, _applied_by, _sql_executed, _affected_rows, _duration_ms, _dry_run
+            FROM _migrations {filter} ORDER BY _id";
+
+        await using var reader = await cmd.ExecuteReaderAsync(ct);
+        while (await reader.ReadAsync(ct))
+        {
+            var record = new MigrationRecord
+            {
+                Id = reader.GetInt64(0),
+                MigrationId = reader.GetString(1),
+                SchemeId = reader.GetInt64(2),
+                StructureId = reader.IsDBNull(3) ? null : reader.GetInt64(3),
+                PropertyName = reader.IsDBNull(4) ? null : reader.GetString(4),
+                ExpressionHash = reader.IsDBNull(5) ? null : reader.GetString(5),
+                MigrationType = reader.GetString(6),
+                AppliedAt = _provider.ReadDateTimeOffset(reader, 7),
+                AppliedBy = reader.IsDBNull(8) ? null : reader.GetString(8),
+                SqlExecuted = reader.IsDBNull(9) ? null : reader.GetString(9),
+                // INT on PostgreSQL and SQL Server, INTEGER on SQLite.
+                AffectedRows = reader.IsDBNull(10) ? null : Convert.ToInt64(reader.GetValue(10), System.Globalization.CultureInfo.InvariantCulture),
+                DurationMs = reader.IsDBNull(11) ? null : Convert.ToInt64(reader.GetValue(11), System.Globalization.CultureInfo.InvariantCulture),
+                DryRun = reader.GetBoolean(12)
+            };
+            await writer.WriteLineAsync(JsonSerializer.Serialize<ExportRecord>(record, JsonOptions));
+            _migrationsCount++;
+        }
+
+        LogCount("Migrations", _migrationsCount);
+    }
+
     private async Task ExportObjectsAsync(StreamWriter writer, long[]? schemeIds, CancellationToken ct)
     {
         Log("Exporting objects...");
@@ -539,7 +588,7 @@ public sealed class ExportService
                    _value_double, _value_numeric, _value_datetime, _value_bytes, _value_unique
             FROM _objects {filter} ORDER BY _id";
 
-        await using var reader = await cmd.ExecuteReaderAsync(ct);
+        await using var reader = await SequentialRead.ExecuteReaderAsync(cmd, ct);
         while (await reader.ReadAsync(ct))
         {
             var record = new ObjectRecord
@@ -594,7 +643,7 @@ public sealed class ExportService
                    _array_parent_id, _array_index, _unique
             FROM _values {filter} ORDER BY _id";
 
-        await using var reader = await cmd.ExecuteReaderAsync(ct);
+        await using var reader = await SequentialRead.ExecuteReaderAsync(cmd, ct);
         while (await reader.ReadAsync(ct))
         {
             var record = new ValueRecord

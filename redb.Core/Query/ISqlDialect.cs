@@ -94,6 +94,34 @@ public interface ISqlDialect
     /// </summary>
     string FormatDateTimeOffsetLiteral(DateTimeOffset dto);
     
+    /// <summary>
+    /// Format a bool as SQL literal for the _Boolean column. TRUE/FALSE by default (PostgreSQL); MSSQL (bit) and SQLite
+    /// (INTEGER) write 1/0.
+    /// </summary>
+    string FormatBooleanLiteral(bool value) => value ? "TRUE" : "FALSE";
+
+    /// <summary>
+    /// Format a string as SQL literal for the _String column: single quotes, a quote inside doubled. SQL Server
+    /// prefixes N, or every character outside the database code page is stored as '?'.
+    /// </summary>
+    string FormatStringLiteral(string value) => "'" + value.Replace("'", "''") + "'";
+
+    /// <summary>Format a Guid as SQL literal for the _Guid column: the quoted 'D' form by default.</summary>
+    string FormatGuidLiteral(Guid value) => "'" + value.ToString("D") + "'";
+
+    /// <summary>
+    /// Format bytes as SQL literal for the _ByteArray column: X'..' by default (SQLite); PostgreSQL '\x..'::bytea,
+    /// SQL Server 0x...
+    /// </summary>
+    string FormatBinaryLiteral(byte[] value) => "X'" + Convert.ToHexString(value) + "'";
+
+    /// <summary>
+    /// The longest dictionary key the <c>_array_index</c> column holds, in UTF-16 code units, or <c>null</c> when
+    /// the column has no bound. SQL Server declares it <c>NVARCHAR(430)</c> (index key width); PostgreSQL and SQLite
+    /// use unbounded text. The save checks a serialized key against it before any row is written.
+    /// </summary>
+    int? DictionaryKeyMaxLength => null;
+
     // ============================================================
     // === ROLES SQL ===
     // ============================================================
@@ -381,6 +409,16 @@ public interface ISqlDialect
     string Users_UpdatePassword();
     
     /// <summary>
+    /// UPDATE user password only while the stored hash is still the expected one (compare-and-set): a rehash on login
+    /// must not write over a password changed between the login's read and this write.
+    /// Params: $1=hashedPassword, $2=userId, $3=expectedStoredHash. Every dialect of this package overrides it; the
+    /// default refuses, and the login that wanted the rehash goes on with the old hash.
+    /// </summary>
+    string Users_UpdatePasswordIfUnchanged() =>
+        throw new NotSupportedException(
+            $"{GetType().Name} does not implement Users_UpdatePasswordIfUnchanged: the password rehash on login is skipped.");
+    
+    /// <summary>
     /// UPDATE user enabled status. Params: $1=enabled, $2=dateDismiss, $3=userId
     /// </summary>
     string Users_UpdateStatus();
@@ -603,7 +641,7 @@ public interface ISqlDialect
     // ============================================================
     // === ROOT STRUCTURE KEY (Data.RootStructureKey) ===
     // One root field name once per scheme: a partial unique index over the root rows on engines whose structure key
-    // counts two NULL parents as distinct (PostgreSQL 14+, SQLite). SQL Server counts NULLs as equal, so its structure
+    // counts two NULL parents as distinct (PostgreSQL, SQLite). SQL Server counts NULLs as equal, so its structure
     // key holds for root rows already: there Structures_RootKeyExists returns null and the other members of this
     // group are not called (they throw NotSupportedException).
     // ============================================================
@@ -1013,9 +1051,12 @@ public interface ISqlDialect
     string ObjectStorage_SelectExistingIds();
 
     /// <summary>
-    /// SELECT id + stored creation date of existing objects. Params: $1=objectIds (array).
-    /// Returns: Id, DateCreate. The save strategies take the existing ids from it and hand the
-    /// stored creation date back to the saved object: an update never rewrites _date_create.
+    /// SELECT id + stored creation date of existing objects, then one row per listed scheme.
+    /// Params: $1=objectIds (array), $2=schemeIds (array).
+    /// Returns: Id, DateCreate, SchemeHash, SchemeId. An object row carries its scheme's structure hash; a scheme row
+    /// has Id 0 and DateCreate NULL, so a save of new objects only still learns the hash of every scheme it writes.
+    /// The save strategies take the existing ids from it and hand the stored creation date back to the saved object:
+    /// an update never rewrites _date_create.
     /// </summary>
     string ObjectStorage_SelectExistingCreateDates();
 
@@ -1200,6 +1241,15 @@ public interface ISqlDialect
     /// counters: it runs at every start. Null where the provider does not check its indexes.
     /// </summary>
     string? Schema_SelectIndexShapes() => null;
+
+    /// <summary>
+    /// The repair's look before it builds a unique index of <c>_values</c> keyed on the place of a value
+    /// (RepairBaseIndexesAsync): the groups of rows the index would refuse, at most 100, one row each with the columns
+    /// <c>ObjectId</c>, <c>StructureId</c> and <c>Rows</c>. <paramref name="keyColumns"/> are the key columns of the
+    /// index, <paramref name="predicate"/> its filter in this provider's own text, null for none. Null where the provider
+    /// does not look.
+    /// </summary>
+    string? Schema_SelectValueIndexDuplicates(IReadOnlyList<string> keyColumns, string? predicate) => null;
 
     // ============================================================
     // === VALIDATION SQL ===

@@ -740,6 +740,7 @@ namespace redb.Core.Providers.Base
         private async Task ProcessSimpleFieldWithTree(IRedbObject obj, StructureTreeNode structureNode, object? rawValue, List<RedbValue> valuesList)
         {
             var dbTypeForLog = await GetStructureDbType(structureNode.Structure);
+            RefuseCollectionInSingleValue(obj, structureNode.Structure.Name, rawValue);
 
             // Process nested objects (IRedbObject, IRedbListItem) before saving
             var dbType = await GetStructureDbType(structureNode.Structure);
@@ -749,6 +750,9 @@ namespace redb.Core.Providers.Base
                 throw new InvalidOperationException(
                     $"Schema mismatch: field '{structureNode.Structure.Name}' has DbType='Long' but value is IRedbListItem. Update schema to use DbType='ListItem'.");
             }
+
+            if (rawValue != null && IsClassInstanceStoredAsText(rawValue.GetType()) && !await IsClassTypeStructure(structureNode.Structure))
+                WarnClassInstanceInObjectPlace(obj, structureNode.Structure, rawValue.GetType(), storedAsEmptyRow: false);
 
             var processedValue = await ProcessNestedObjectsAsync(rawValue, dbType, false);
 
@@ -794,6 +798,13 @@ namespace redb.Core.Providers.Base
                 throw new InvalidOperationException(
                     $"Array field '{arrayStructureNode.Structure.Name}' expected IEnumerable but got '{rawValue.GetType().FullName}'.");
             }
+
+            // A multi-dimensional array would be enumerated cell by cell and stored flat; refused before any row is
+            // deleted or written (a scheme synced before the sync refused it).
+            if (rawValue is Array { Rank: > 1 } grid)
+                throw new Exceptions.RedbNestedCollectionException(
+                    OwnerNameForRefusal(obj), arrayStructureNode.Structure.Name,
+                    "a multi-dimensional array " + Exceptions.RedbNestedCollectionException.Display(grid.GetType()));
 
 
             // Create a base array record for both strategies
@@ -873,6 +884,11 @@ namespace redb.Core.Providers.Base
 
                 // Serialize key using RedbKeySerializer
                 var serializedKey = RedbKeySerializer.SerializeObject(key, keyType);
+                // SQL Server: _array_index is NVARCHAR(430). Refuse here, while the value records are built and before
+                // any delete or insert, instead of a truncation error from the database in the middle of the save.
+                if (_sql.DictionaryKeyMaxLength is { } keyLimit && serializedKey.Length > keyLimit)
+                    throw new Exceptions.RedbDictionaryKeyTooLongException(
+                        obj.Id, dictStructureNode.Structure.Name, serializedKey.Length, keyLimit);
                 storedEntries++;
 
                 // Create element record
@@ -915,6 +931,11 @@ namespace redb.Core.Providers.Base
                 }
                 else
                 {
+                    RefuseNestedCollectionValue(obj, dictStructureNode.Structure.Name, value);
+
+                    if (value != null && IsClassInstanceStoredAsText(value.GetType()))
+                        WarnClassInstanceInObjectPlace(obj, dictStructureNode.Structure, value.GetType(), storedAsEmptyRow: false);
+
                     // For simple types
                     var processedValue = await ProcessNestedObjectsAsync(value, dbType, false);
                     SetSimpleValueByType(elementRecord, dbType, processedValue);
@@ -934,6 +955,74 @@ namespace redb.Core.Providers.Base
         /// <summary>
         /// Array elements with structure subtree
         /// </summary>
+        /// <summary>
+        /// A simple element or dictionary value that is itself a collection (other than a string or <c>byte[]</c>) would
+        /// be stored as the name of its type. The scheme sync refuses such a property; this catches a scheme synced
+        /// before that, while the value rows are built, before any row is deleted or written.
+        /// </summary>
+        private static void RefuseNestedCollectionValue(IRedbObject obj, string propertyName, object value)
+        {
+            if (value is IEnumerable and not string and not byte[])
+                throw new Exceptions.RedbNestedCollectionException(
+                    OwnerNameForRefusal(obj), propertyName,
+                    "a collection element of type " + Exceptions.RedbNestedCollectionException.Display(value.GetType()));
+        }
+
+        /// <summary>
+        /// A single-value property (one structure, not an array or a dictionary) that holds a collection would be stored
+        /// as the name of its type. The scheme sync refuses such a declared type; this catches a scheme synced before
+        /// that, while the value rows are built, before any row is deleted or written.
+        /// </summary>
+        private static void RefuseCollectionInSingleValue(IRedbObject obj, string propertyName, object? value)
+        {
+            if (value is IEnumerable and not string and not byte[])
+                throw new Exceptions.RedbUnsupportedCollectionException(
+                    OwnerNameForRefusal(obj), propertyName, value.GetType());
+        }
+
+        /// <summary>Scheme fields already warned about a class instance in an object-typed place, per process.</summary>
+        private static readonly System.Collections.Concurrent.ConcurrentDictionary<(string Scheme, long StructureId), byte>
+            ClassInObjectPlaceWarned = new();
+
+        /// <summary>
+        /// A class of the application (not a System type) whose instance an object-typed single field or dictionary item
+        /// writes as its ToString() text: the fields of the instance are lost. System types (Uri, Version and the like)
+        /// keep their value in that text and are not warned about.
+        /// </summary>
+        private static bool IsClassInstanceStoredAsText(Type type)
+            => IsBusinessClassType(type) && type.Namespace?.StartsWith("System", StringComparison.Ordinal) != true;
+
+        /// <summary>
+        /// Warns once per scheme field per process that a class instance was saved into an object-typed place, where its
+        /// data is not stored. What is written does not change.
+        /// </summary>
+        private void WarnClassInstanceInObjectPlace(IRedbObject obj, IRedbStructure structure, Type runtimeType, bool storedAsEmptyRow)
+        {
+            if (Logger == null)
+                return;
+
+            var schemeName = Cache.GetScheme(obj.SchemeId)?.Name ?? OwnerNameForRefusal(obj);
+            if (!ClassInObjectPlaceWarned.TryAdd((schemeName, structure.Id), 0))
+                return;
+
+            var stored = storedAsEmptyRow
+                ? "an element row without a value"
+                : "the ToString() text of the instance (by default its type name)";
+            Logger.LogWarning(
+                "REDB: scheme '{Scheme}', field '{Field}': an instance of {Type} was saved into an object-typed place; " +
+                "its fields are not stored, only {Stored}. Declare the property (or the collection element) with the class " +
+                "type to store its fields. Logged once per field and process.",
+                schemeName, structure.Name, runtimeType.FullName ?? runtimeType.Name, stored);
+        }
+
+        private static string OwnerNameForRefusal(IRedbObject obj)
+        {
+            var generic = RedbObjectTypes.GenericOf(obj.GetType());
+            return generic != null
+                ? Exceptions.RedbNestedCollectionException.Display(generic.GetGenericArguments()[0])
+                : obj.GetType().Name;
+        }
+
         private async Task ProcessArrayElementsWithSubtree(IRedbObject obj, StructureTreeNode arrayStructureNode, long parentValueId, IEnumerable enumerable, List<RedbValue> valuesList, List<IRedbObject> objectsToSave)
         {
 
@@ -985,6 +1074,11 @@ namespace redb.Core.Providers.Base
                     }
                     else if (IsBusinessClassType(itemType))
                     {
+                        // An object-typed list or array has no class structure and no child fields: the row below
+                        // keeps only the hash, the fields of the instance are not written.
+                        if (arrayStructureNode.Children.Count == 0 && !await IsClassTypeStructure(arrayStructureNode.Structure))
+                            WarnClassInstanceInObjectPlace(obj, arrayStructureNode.Structure, itemType, storedAsEmptyRow: true);
+
                         // Business class array element
                         var itemHash = RedbHash.ComputeForProps(item);
                         elementRecord.Guid = itemHash;
@@ -995,6 +1089,7 @@ namespace redb.Core.Providers.Base
                     }
                     else
                     {
+                        RefuseNestedCollectionValue(obj, arrayStructureNode.Structure.Name, item);
 
                         // Simple array element
                         var elementDbType = await GetStructureDbType(arrayStructureNode.Structure);
@@ -1180,6 +1275,7 @@ namespace redb.Core.Providers.Base
                         ArrayIndex = parentArrayIndex?.ToString()   // Inherit ArrayIndex if it's an array element
                     };
 
+                    RefuseCollectionInSingleValue(obj, childStructureNode.Structure.Name, childValue);
                     var childDbType = await GetStructureDbType(childStructureNode.Structure);
                     SetSimpleValueByType(childRecord, childDbType, childValue);
                     // S2: a [RedbUnique] nested scalar carries the hash of its canonical value

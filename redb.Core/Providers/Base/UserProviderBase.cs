@@ -486,18 +486,80 @@ public abstract class UserProviderBase : IUserProvider
         try
         {
             var user = await Context.QueryFirstOrDefaultAsync<RedbUser>(Sql.Users_SelectByLogin(), new object[] { login }, cancellationToken);
-            if (user == null || !user.Enabled)
+
+            // Every refusal costs one hash of the configured hasher, so the response time does not tell a missing,
+            // disabled or password-less login from an existing one with a wrong password.
+            if (user == null || !user.Enabled || string.IsNullOrEmpty(user.Password))
+            {
+                VerifyAgainstTimingHash(password);
                 return null;
+            }
+
+            var legacy = PasswordHasher is BcryptPasswordHasher && BcryptPasswordHasher.NeedsRehash(user.Password);
 
             if (!PasswordHasher.VerifyPassword(password, user.Password))
+            {
+                // A legacy SHA256+salt hash verifies in microseconds: without this a failed login would tell that
+                // the account exists and has not logged in since the hasher became BCrypt.
+                if (legacy)
+                    VerifyAgainstTimingHash(password);
                 return null;
+            }
+
+            if (legacy)
+                await RehashLegacyPasswordAsync(user, password, cancellationToken);
 
             return user;
         }
-        catch
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
             return null;
         }
+        catch (Exception ex)
+        {
+            // A database or hasher failure refuses the login like a wrong password, but it is not one: without the
+            // log an outage reads as rejected credentials. Neither the password nor the stored hash is logged.
+            Logger?.LogError(ex, "Login check failed with an error; the login is refused");
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// After a successful login against a legacy SHA256+salt hash: writes the BCrypt hash of the same password, only
+    /// while the stored hash is still the verified one (a password changed in between stays). The returned user
+    /// carries the new hash. A failed write leaves the old hash and does not fail the login.
+    /// </summary>
+    private async Task RehashLegacyPasswordAsync(RedbUser user, string password, CancellationToken cancellationToken)
+    {
+        try
+        {
+            var newHash = PasswordHasher.HashPassword(password);
+            var rows = await Context.ExecuteAsync(
+                Sql.Users_UpdatePasswordIfUnchanged(), new object[] { newHash, user.Id, user.Password }, cancellationToken);
+            if (rows == 1)
+                user.Password = newHash;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            Logger?.LogWarning(ex, "Password rehash on login failed for user id={UserId}; the old hash stays", user.Id);
+        }
+    }
+
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<int, string> BcryptTimingHashes = new();
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<IPasswordHasher, string> TimingHashes = new();
+
+    /// <summary>
+    /// Verifies the password against a hash of a random string made by the configured hasher (the same algorithm and
+    /// cost as a real check) and ignores the result. The hash is made once per BCrypt work factor, or once per
+    /// instance of another hasher.
+    /// </summary>
+    private void VerifyAgainstTimingHash(string password)
+    {
+        var hasher = PasswordHasher;
+        var hash = hasher is BcryptPasswordHasher bcrypt
+            ? BcryptTimingHashes.GetOrAdd(bcrypt.WorkFactor, _ => hasher.HashPassword(Guid.NewGuid().ToString("N")))
+            : TimingHashes.GetValue(hasher, h => h.HashPassword(Guid.NewGuid().ToString("N")));
+        _ = hasher.VerifyPassword(password, hash);
     }
 
     /// <inheritdoc />
@@ -695,12 +757,14 @@ public abstract class UserProviderBase : IUserProvider
     // ============================================================
 
     /// <inheritdoc />
+    [System.Obsolete(RedbDeprecation.UserConfiguration)]
     public virtual async Task<long?> GetUserConfigurationIdAsync(long userId, CancellationToken cancellationToken = default)
     {
         return await Context.ExecuteScalarAsync<long?>(Sql.Users_SelectConfigurationId(), new object[] { userId }, cancellationToken);
     }
 
     /// <inheritdoc />
+    [System.Obsolete(RedbDeprecation.UserConfiguration)]
     public virtual async Task SetUserConfigurationAsync(long userId, long? configId, CancellationToken cancellationToken = default)
     {
         var result = await Context.ExecuteAsync(Sql.Users_UpdateConfiguration(), new object[] { (object?)configId ?? DBNull.Value, userId }, cancellationToken);

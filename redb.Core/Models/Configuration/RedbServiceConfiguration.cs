@@ -128,8 +128,8 @@ namespace redb.Core.Models.Configuration
 
         /// <summary>
         /// Throw exception if object not found in LoadAsync.
-        /// true (default) - throws InvalidOperationException
-        /// false - returns null for single object, skips in batch load
+        /// false (default) - returns null for a single object and skips it in a batch load
+        /// true - throws InvalidOperationException
         /// </summary>
         public bool ThrowOnObjectNotFound { get; set; } = false;
 
@@ -240,8 +240,8 @@ namespace redb.Core.Models.Configuration
         /// The option travels to the builders as a session flag of the context's connection
         /// (PostgreSQL GUC `redb.lazy_refs`, MSSQL SESSION_CONTEXT, a connection flag of the
         /// SQLite native extension) - no builder signature changes (plan decision 5).
-        /// Per-query override: `WithLazyReferences(bool)`. Default is false: behaviour is
-        /// exactly what it was.
+        /// Per-query override: `WithLazyReferences(bool)`; with the Pro packages the override has no
+        /// effect and this global option applies. Default is false: behaviour is exactly what it was.
         /// </summary>
         public bool EnableLazyReferences { get; set; } = false;
 
@@ -293,6 +293,27 @@ namespace redb.Core.Models.Configuration
         /// <see cref="Exceptions.RedbSchemaLockTimeoutException"/>.
         /// </summary>
         public TimeSpan SchemaLockTimeout { get; set; } = TimeSpan.FromMinutes(15);
+
+        private TimeSpan? _bulkInsertTimeout;
+
+        /// <summary>
+        /// How long one bulk load of a save may run: the <c>SqlBulkCopy</c> of SQL Server and the binary <c>COPY</c> of
+        /// PostgreSQL that <c>AddNewObjectsAsync</c> and the batch save use for large sets. <c>null</c> (the default)
+        /// keeps the driver's value: 30 seconds on SQL Server, which the connection string's <c>Command Timeout</c>
+        /// does not reach. <see cref="TimeSpan.Zero"/> means no limit. Small sets that go as INSERT statements, and
+        /// every statement on SQLite, keep the timeout of the connection string.
+        /// </summary>
+        public TimeSpan? BulkInsertTimeout
+        {
+            get => _bulkInsertTimeout;
+            set
+            {
+                if (value < TimeSpan.Zero)
+                    throw new ArgumentOutOfRangeException(nameof(BulkInsertTimeout), value,
+                        "BulkInsertTimeout cannot be negative: TimeSpan.Zero means no limit, null keeps the driver's value.");
+                _bulkInsertTimeout = value;
+            }
+        }
 
         /// <summary>
         /// Enable transparent whole-object (Props) caching, validated by object hash.
@@ -511,10 +532,10 @@ namespace redb.Core.Models.Configuration
         /// </summary>
         public long SystemUserId { get; set; } = 0;
 
-        // === EAV SAVE SETTINGS ===
+        // === PROPS SAVE SETTINGS ===
 
         /// <summary>
-        /// EAV properties save strategy.
+        /// How a save writes the Props of an object: DeleteInsert (default) or ChangeTracking (redb Pro).
         /// </summary>
         [JsonConverter(typeof(PropsSaveStrategyJsonConverter))]
         public PropsSaveStrategy PropsSaveStrategy { get; set; } = PropsSaveStrategy.DeleteInsert;
@@ -573,6 +594,7 @@ namespace redb.Core.Models.Configuration
             LazyLoadWithoutScope = source.LazyLoadWithoutScope;
             AutoApplyDatabaseUpgrades = source.AutoApplyDatabaseUpgrades;
             SchemaLockTimeout = source.SchemaLockTimeout;
+            BulkInsertTimeout = source.BulkInsertTimeout;
             EnablePropsCache = source.EnablePropsCache;
             PreloadListItemLinkedObjects = source.PreloadListItemLinkedObjects;
             MaintenanceAnalysisLimit = source.MaintenanceAnalysisLimit;
@@ -744,7 +766,7 @@ namespace redb.Core.Models.Configuration
     }
 
     /// <summary>
-    /// EAV properties save strategy
+    /// How a save writes the Props of an object (DeleteInsert or ChangeTracking)
     /// </summary>
     public enum PropsSaveStrategy
     {

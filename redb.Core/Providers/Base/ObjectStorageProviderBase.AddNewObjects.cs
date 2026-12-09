@@ -113,19 +113,25 @@ namespace redb.Core.Providers.Base
             // saved (its props loaded, so the collector takes it). The batch save tells such objects from new ones by
             // asking the database; the bulk insert inserted them again and failed on the primary key of _objects. A
             // saved one is a reference here: its referrer writes its id, its own row and values stay as they are.
+            // The same statement reads the stored structure hash of every scheme the bulk insert writes (the save reads it
+            // with its existing objects): a scheme another process changed since this one cached it is read again before
+            // any value row is built, and a class older than the scheme's version is refused. One statement per call,
+            // before anything is written.
+            await EnsureSchemesForAllTypes(objectsToSave, cancellationToken);
             var passedIn = new HashSet<object>(objectsList, ReferenceEqualityComparer.Instance);
             var referencedIds = objectsToSave.Where(o => o.Id != 0 && !passedIn.Contains(o)).Select(o => o.Id).Distinct().ToArray();
-            if (referencedIds.Length > 0)
+            var (savedRows, hashByScheme) = await SelectExistingAndSchemeHashesAsync(referencedIds, objectsToSave, cancellationToken);
+            if (savedRows.Count > 0)
             {
-                var saved = (await _context.QueryScalarListAsync<long>(
-                    Sql.ObjectStorage_SelectExistingIds(), new object[] { referencedIds }, cancellationToken)).ToHashSet();
-                if (saved.Count > 0)
-                    objectsToSave.RemoveAll(o => !passedIn.Contains(o) && saved.Contains(o.Id));
+                var saved = savedRows.Select(r => r.Id).ToHashSet();
+                objectsToSave.RemoveAll(o => !passedIn.Contains(o) && saved.Contains(o.Id));
             }
+            await RefreshStaleSchemesAsync(objectsToSave, hashByScheme, cancellationToken);
 
 
             // STEP 3: Assign IDs to all objects without ID (via GetNextKey)
 
+            var created = objectsToSave.Where(o => o.Id == 0).ToList();
             await AssignMissingIds(objectsToSave, user, cancellationToken);
 
             // A nested object keeps the ParentId it carries, as in SaveAsync: a reference is not a place in the tree.
@@ -135,10 +141,6 @@ namespace redb.Core.Providers.Base
             // an object created here was still id 0 above. Children before parents across the graph, as the batch
             // save does.
             RecomputeHashesPostOrder(objectsToSave);
-
-            // STEP 4: Create/verify schemes for all object types
-
-            await EnsureSchemesForAllTypes(objectsToSave, cancellationToken);
 
 
             // STEP 5: Recursive processing of Props of all objects into values lists
@@ -151,13 +153,19 @@ namespace redb.Core.Providers.Base
 
             // STEP 7: BULK INSERT instead of regular saving
 
+            // The object rows and the value rows go in as one unit: a failed value insert leaves no object behind. In a
+            // caller transaction ExecuteAtomicAsync joins it, and the caller owns the rollback.
             try
             {
-                await CommitAllChangesBulk(objectsToSave, valuesToSave, cancellationToken);
+                await _context.ExecuteAtomicAsync(() => CommitAllChangesBulk(objectsToSave, valuesToSave, cancellationToken), cancellationToken);
             }
             catch (Exception ex) when (Data.DbErrorClassifier.IsUniqueViolation(ex))
             {
                 throw await TranslateUniqueViolationAsync(ex, objectsList.FirstOrDefault()?.SchemeId);
+            }
+            catch (Exception ex) when (IsStaleKeyCache(ex, created.Count > 0))
+            {
+                throw StaleKeyCacheFailure(ex, created);
             }
 
 

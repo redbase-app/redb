@@ -23,7 +23,7 @@ GO
 -- numbers is not newer. @own is the version 99_module_version.sql stamps (a test holds them equal).
 -- An error does not stop the later batches of SSMS or sqlcmd, so the guard also sets NOEXEC ON: the
 -- rest of the script is compiled, not run.
-DECLARE @own nvarchar(50) = N'0.2.50', @deployed nvarchar(50), @compat nvarchar(50), @package nvarchar(50),
+DECLARE @own nvarchar(50) = N'0.2.51', @deployed nvarchar(50), @compat nvarchar(50), @package nvarchar(50),
         @newer bit = 0, @msg nvarchar(1000);
 IF OBJECT_ID(N'dbo.pvt_module_version', N'FN') IS NOT NULL
 BEGIN

@@ -23,6 +23,7 @@ public class SqliteExportSchemaGateTests : ExportSchemaGateTestsBase, IAsyncLife
     protected override bool SupportsParallel => false;
     protected override string SchemesTableCountSql => "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = '_schemes'";
     protected override string OutdatedRemedy => "Upgrade the file with `redb init --provider sqlite`";
+    protected override string SchemaVersionSql => "PRAGMA user_version";
 
     public Task InitializeAsync() => Task.CompletedTask;
 

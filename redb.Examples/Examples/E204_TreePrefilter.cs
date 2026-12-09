@@ -9,7 +9,7 @@ namespace redb.Examples.Examples;
 
 /// <summary>
 /// Tree counterpart of E202: dumps the SQL a tree query generates with and without the PVT
-/// prefilter, and checks that the row count is unchanged. See <c>docs/PVT_PREFILTER_PLAN.md</c>.
+/// prefilter, and checks that the row count is unchanged.
 ///
 /// <code>
 ///   dotnet run --project redb.Examples -- E204                       (off)

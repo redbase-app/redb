@@ -19,6 +19,7 @@ public class MsSqlExportSchemaGateTests : ExportSchemaGateTestsBase, IAsyncLifet
     protected override string ProviderName => "mssql";
     protected override bool SupportsParallel => true;
     protected override string OutdatedRemedy => "`redb schema --upgrade --provider mssql`";
+    protected override string SchemaVersionSql => "SELECT dbo.pvt_module_version()";
 
     public Task InitializeAsync()
     {

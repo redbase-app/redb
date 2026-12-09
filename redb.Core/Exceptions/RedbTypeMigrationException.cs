@@ -77,6 +77,45 @@ public class RedbTypeMigrationException : Exception
         MigrationErrors = migrationErrors;
     }
 
+    /// <summary>
+    /// A change the synchronisation refuses before any value is touched, because no conversion between the two types
+    /// keeps the meaning of the stored values. <paramref name="reason"/> says why; it is also <see cref="MigrationErrors"/>.
+    /// </summary>
+    public RedbTypeMigrationException(
+        long structureId,
+        string propertyName,
+        long schemeId,
+        string? schemeName,
+        string oldTypeName,
+        string newTypeName,
+        int affectedRows,
+        string reason)
+        : base(BuildRefusalMessage(propertyName, schemeId, schemeName, oldTypeName, newTypeName, affectedRows, reason))
+    {
+        StructureId = structureId;
+        PropertyName = propertyName;
+        SchemeId = schemeId;
+        SchemeName = schemeName;
+        OldTypeName = oldTypeName;
+        NewTypeName = newTypeName;
+        AffectedRows = affectedRows;
+        MigratedRows = 0;
+        StrandedRows = affectedRows;
+        MigrationErrors = reason;
+    }
+
+    private static string BuildRefusalMessage(
+        string propertyName, long schemeId, string? schemeName,
+        string oldTypeName, string newTypeName, int affectedRows, string reason)
+    {
+        var scheme = schemeName is null ? $"id={schemeId}" : $"'{schemeName}' (id={schemeId})";
+        return
+            $"Scheme {scheme}: property '{propertyName}' cannot change from '{oldTypeName}' to '{newTypeName}' " +
+            $"while it holds {affectedRows} stored value(s): {reason} " +
+            $"The structure was left at '{oldTypeName}' and no value was changed. Revert the property to " +
+            $"'{oldTypeName}' in the CLR class, or move the values to a new property yourself.";
+    }
+
     private static string BuildMessage(
         long structureId, string propertyName, long schemeId, string? schemeName,
         string oldTypeName, string newTypeName,

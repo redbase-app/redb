@@ -260,6 +260,9 @@ public abstract class BaseFilterExpressionParser : IFilterExpressionParser
     /// </summary>
     protected virtual FilterExpression VisitComparisonExpression(BinaryExpression binary, ComparisonOperator op)
     {
+        if ((op == ComparisonOperator.Equal || op == ComparisonOperator.NotEqual) && TryEnumComparison(binary, op) is { } byName)
+            return byName;
+
         // A side that does not read the queried object is a value of the caller (tag + "-none", a + 1, x ?? "d"): it is
         // evaluated here, once, whatever its shape. A database function stays an expression even without a field.
         var leftValueExpr = IsCallerValue(binary.Left) ? null : TryExtractValueExpression(binary.Left);
@@ -304,6 +307,44 @@ public abstract class BaseFilterExpressionParser : IFilterExpressionParser
         return new ComparisonExpression(property, op, value);
     }
     
+    /// <summary>
+    /// <c>p.Kind == Shade.Green</c> and <c>!=</c>, nullable or not, with a constant or a caller's value: C# compares an
+    /// enum as its underlying number, so the field arrives wrapped in a conversion and the value as a number. The field is
+    /// taken from under the conversion and the value turned back into the enum, so the filter compares the stored name,
+    /// as for a string field. Null for any other comparison.
+    /// </summary>
+    private FilterExpression? TryEnumComparison(BinaryExpression binary, ComparisonOperator op)
+    {
+        var left = UnwrapEnumConversion(binary.Left);
+        var right = UnwrapEnumConversion(binary.Right);
+        if (ReferenceEquals(left, binary.Left) && ReferenceEquals(right, binary.Right))
+            return null;
+
+        Expression field, other;
+        if (left != binary.Left && IsPropertyAccess(left) && !ReadsParameter(binary.Right))
+            (field, other) = (left, binary.Right);
+        else if (right != binary.Right && IsPropertyAccess(right) && !ReadsParameter(binary.Left))
+            (field, other) = (right, binary.Left);
+        else
+            return null;
+
+        var enumType = Nullable.GetUnderlyingType(field.Type) ?? field.Type;
+        var property = ExtractProperty(field);
+        var value = EvaluateExpression(other);
+        if (value == null)
+            return new NullCheckExpression(property, op == ComparisonOperator.Equal);
+        var name = (value.GetType().IsEnum ? value : Enum.ToObject(enumType, value)).ToString()!;
+        return new ComparisonExpression(property, op, name);
+
+        static Expression UnwrapEnumConversion(Expression expression)
+        {
+            while (expression is UnaryExpression { NodeType: ExpressionType.Convert } convert
+                   && (Nullable.GetUnderlyingType(convert.Operand.Type) ?? convert.Operand.Type).IsEnum)
+                expression = convert.Operand;
+            return expression;
+        }
+    }
+
     /// <summary>
     /// Extended comparison with ValueExpression (arithmetic/functions).
     /// </summary>

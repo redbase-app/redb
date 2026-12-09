@@ -80,12 +80,6 @@ public abstract partial class SchemeSyncProviderBase
             if (committed)
                 return;
             Cache.ClearDomainIncludingClrTypes();
-            foreach (var key in StructureTreeCache.Keys)
-                if (key.Domain == TreeCacheDomain)
-                    StructureTreeCache.TryRemove(key, out _);
-            foreach (var key in SubtreeCache.Keys)
-                if (key.Domain == TreeCacheDomain)
-                    SubtreeCache.TryRemove(key, out _);
         });
     }
 

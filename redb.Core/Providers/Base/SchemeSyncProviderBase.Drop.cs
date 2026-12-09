@@ -47,7 +47,6 @@ public abstract partial class SchemeSyncProviderBase
             var remaining = await Context.QueryAsync<RedbStructure>(Sql.Structures_SelectBySchemeShort(), new object[] { scheme.Id }, cancellationToken);
             await Context.ExecuteAsync(Sql.Schemes_UpdateHash(),
                 new object[] { SchemeHashCalculator.ComputeSchemeStructureHash(remaining), scheme.Id }, cancellationToken);
-            InvalidateStructureTreeCache(scheme.Id);
             Cache.InvalidateScheme(scheme.Id);
             Cache.InvalidateScheme(scheme.Name);
             items = items.Select(i => i with { Deleted = true }).ToList();

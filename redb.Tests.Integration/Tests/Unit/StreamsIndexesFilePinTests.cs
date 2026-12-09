@@ -14,7 +14,7 @@ public class StreamsIndexesFilePinTests
 {
     [Theory]
     [InlineData("redb.Postgres.Pro", "84C1FDB8E26648AB135D863491FA26DFCED6520000ED4EB8AAE2DA424A23ACD1", "0.7.33")]
-    [InlineData("redb.MSSql.Pro", "C0CC8AD5A544F2B70E5C9E52DEEEC31A595BD9AD2548B157EB822520BB7BEF84", "0.2.50")]
+    [InlineData("redb.MSSql.Pro", "6D6447044394F386A34961ADE314FA5C6602BC253389570455957E1F41F5CEB9", "0.2.50")]
     public void StreamsIndexFile_IsTheOneItsSinceVersionBrings(string project, string sha256, string since)
     {
         var text = File.ReadAllText(Path.Combine(SourceRoot(), project, "Sql", "pvt_streams_indexes.sql")).Replace("\r\n", "\n");

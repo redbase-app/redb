@@ -11,7 +11,7 @@ No Entity Framework. No migrations. No 40-table Include chains. Just C# classes 
 [![NuGet](https://img.shields.io/nuget/v/redb.Core?label=NuGet&color=blue)](https://www.nuget.org/packages/redb.Core)
 [![Downloads](https://img.shields.io/nuget/dt/redb.Core?label=Downloads&color=green)](https://www.nuget.org/packages/redb.Core)
 [![License: Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
-[![.NET](https://img.shields.io/badge/.NET-8%20%7C%209%20%7C%2010-purple)](https://dotnet.microsoft.com)
+[![.NET](https://img.shields.io/badge/.NET-10%20%7C%2011-purple)](https://dotnet.microsoft.com)
 [![Website](https://img.shields.io/badge/docs-redbase.app-orange)](https://redbase.app)
 [![Website RU](https://img.shields.io/badge/docs-redb.ru-blue)](https://redb.ru)
 
@@ -401,7 +401,7 @@ builder.Services.AddRedbPro(o => o
 |---------|-----|-------|
 | Save single object | `SaveAsync(obj)` | Create or update |
 | Load by ID | `LoadAsync<T>(id)` | Returns `RedbObject<T>` with Props |
-| Bulk insert | `AddNewObjectsAsync(objects)` | New objects in bulk (COPY on PostgreSQL) instead of one INSERT each; a nested new object keeps the `ParentId` it carries, as in `SaveAsync` |
+| Bulk insert | `AddNewObjectsAsync(objects)` | New objects in bulk (COPY on PostgreSQL) instead of one INSERT each; a nested new object keeps the `ParentId` it carries, as in `SaveAsync`; `BulkInsertTimeout` sets how long one bulk load may run |
 | Batch save | `SaveAsync(IEnumerable<IRedbObject>)` | Save multiple objects at once |
 | Delete | `DeleteAsync(obj or id)`, `DeleteAsync(ids)` | Single or batch delete |
 | Delete in the background | `SoftDeleteAsync(...)`, `DeleteWithPurgeAsync(ids)` | Move to trash, purge in batches |
@@ -701,6 +701,7 @@ ordinally, numbers, dates and other simple keys by value, tuple and class keys b
 | Filter + group | `.Where(...).GroupBy(...)` | WHERE before GROUP BY |
 | Composite key | `.GroupBy(x => new { x.Department, x.Position })` | Multi-field grouping |
 | Group by base field | `.GroupByRedb(x => x.OwnerId)` | GROUP BY on `_objects` — direct |
+| Whole list or dictionary | `.GroupBy(x => x.Tags)`, `.OrderBy(x => x.Tags)`, `.DistinctBy(x => x.Codes)` | Pro: one key for the whole collection; `g.Key` is the collection itself (`List<T>`, `T[]`, `Dictionary<K,V>`) |
 | Group by array element | `.GroupByArray(e => e.Contacts!, c => c.Type)` | Expands arrays into groups |
 | Inner array | `.GroupByArray(e => e.Contacts!.SelectMany(c => c.Metadata!), m => m.Label)` | Groups the elements of an array inside an element |
 | Array of simple values | `.GroupByArray(e => e.Skills!, s => s)`, `.GroupByArray(e => e.Address!.Building!.Amenities!, a => a)` | The element itself is the key; `Agg.Sum(g, x => x)` sums it |
@@ -715,6 +716,11 @@ other, combines them with `&&`, `||`, `!`, tests for null and reads boolean fiel
 with a result selector, a dictionary in the path, a computed key or aggregate, a string method in a condition, an array
 of list items or object references) throws `NotSupportedException` naming the form. A tree query groups only the
 elements of its subtree.
+
+In Pro a whole list or dictionary field is one key on every engine, the same for `GroupBy`, `DistinctBy`, `OrderBy` and
+windows: its JSON text, a list as an array in index order, a dictionary as an object of its entries in key order. Lists
+sort by that text (by code point), so `["10"]` comes before `["9"]`; an empty list (`[]`) and a missing one (`null`) are
+different keys.
 
 ### Window Functions
 
@@ -801,6 +807,11 @@ Full database export/import via `.redb` files (JSONL, optionally ZIP-compressed)
 | Dry run | Preview statistics without writing |
 | CLI | `redb export` / `redb import` commands |
 
+Restart every application that uses the target database after an import or a restore into it, the same process
+included when it runs `ImportService` itself. A running redb service keeps ids it reserved before the import, and those
+ids can belong to imported rows. A save that meets such an id fails once with an `InvalidOperationException` that says
+so, resets the reserved ids of that database and writes nothing; saved again, it takes fresh ids.
+
 ### Users, Roles & Permissions
 
 > **Object permissions and roles are deprecated** and will be removed in a future major version: the permission and
@@ -876,6 +887,36 @@ var reserved = await DeadlockRetryHelper.ExecuteWithRetryAsync(redb.Context, () 
 
 The overload taking the context does not retry when that context is already in a transaction, and none of them retries inside a `TransactionScope`, so the same code is safe when it is later called from within one.
 
+### Your own SQL in redb's transaction
+
+A command of your own that must commit or roll back together with a redb save runs on the connection redb works on. A second connection to the same database inside one transaction makes it distributed: SQL Server refuses or promotes it, PostgreSQL needs prepared transactions, and on SQLite the second connection waits for the write lock the first one holds. `IRedbConnection.LeaseAsync` lends that connection for your command, in the transaction redb's commands run in: your explicit transaction (`BeginTransactionAsync`, `ExecuteAtomicAsync`), else the ambient `TransactionScope`, else none.
+
+```csharp
+using (var scope = new TransactionScope(TransactionScopeAsyncFlowOption.Enabled))
+{
+    await using (var lease = await redb.Context.Db.LeaseAsync())
+    {
+        await using var command = lease.CreateCommand();   // bound to the transaction the driver needs
+        command.CommandText = "UPDATE stock SET reserved = reserved + 1 WHERE sku = 'A-1'";
+        await command.ExecuteNonQueryAsync();
+    }
+    await redb.SaveAsync(order);
+    scope.Complete();
+}
+```
+
+The lease is one command's hold: it enters the same gates a redb command does, so while it is held a redb call on that connection or in the same `TransactionScope` is refused at once. Release it with `await using` as soon as your commands are done. While it is held, never:
+
+- commit, roll back or dispose the transaction, or begin one of your own;
+- close, dispose or reopen the connection (the release reports it), or change its database;
+- change session settings (`SET`, `PRAGMA`, the isolation level): redb's next command runs on the same connection;
+- leave a data reader open past the release;
+- swallow a failure of your command and go on: on PostgreSQL a failed command aborts the transaction for every later command, redb's included.
+
+The lease is on the connection of the redb service you resolved; a named service lends its own. An explicit transaction belongs to the DI scope that began it, so lease through the service of that scope; inside a `TransactionScope` every scope of the database lends the scope's one connection.
+
+`GetUnderlyingConnectionAsync` stays the way for code that owns the connection for a whole piece of work, such as EF Core on redb's connection, PostgreSQL COPY or `SqlBulkCopy`: it takes no gate, so that work and redb's must run strictly one after the other.
+
 ---
 
 ## Architecture
@@ -915,7 +956,7 @@ IRedbService          ← single entry point
 
 Storage is provider-based. Each `[RedbScheme]` class maps to an internal structure in the target database. Schema changes (new fields, removed fields, type changes) are handled automatically by `SyncSchemeAsync` — no migration files needed.
 
-**Supported backends:** PostgreSQL 14+, Microsoft SQL Server 2019+, SQLite (Free through a native loadable extension,
+**Supported backends:** PostgreSQL 15+, Microsoft SQL Server 2019+, SQLite (Free through a native loadable extension,
 Pro in pure C#).
 
 ### Schema lifecycle and multi-version deployments
@@ -966,6 +1007,19 @@ one runs:
 - A removed property or a changed type needs a raised version. Once the new build has synchronised, the old build's sync
   changes nothing and its saves of that scheme are refused, so it cannot write the old shape over the new one. Upgrade
   the old nodes, or route the writes of that scheme to the new ones, until the rollout ends.
+
+**A changed type with stored values.** The sync converts the values in the database before it changes the type; a
+value that does not convert stops it with `RedbTypeMigrationException`, and nothing changes. What some conversions
+mean:
+
+- A `long` or `int` changed to a date reads the number as Unix seconds; a date changed to `long` or `int` becomes whole
+  Unix seconds.
+- `TimeSpan` or `TimeOnly` and a date (`DateTime`, `DateTimeOffset`, `DateOnly`), in either direction, have no common
+  meaning: the change is refused with `RedbTypeMigrationException` while the property holds values.
+- `TimeSpan` or `TimeOnly` changed to `string` or `double` writes the tick count (`36000000000` for one hour), not
+  `01:00:00`.
+- A changed dictionary key type keeps the stored keys as they are. It is refused with `RedbTypeMigrationException`,
+  naming the keys, when a stored key does not read as the new key type or reads as other text.
 
 ### Renaming a property
 

@@ -12,7 +12,7 @@ using redb.Tests.Integration.Models;
 namespace redb.Tests.Integration.Tests.Base;
 
 /// <summary>
-/// redb inside an ambient <see cref="TransactionScope"/> (plan docs/V4/AMBIENT_TRANSACTION_PLAN.md, 2026-09-14).
+/// redb inside an ambient <see cref="TransactionScope"/>.
 /// A redb.Route <c>.Transacted()</c> block is a TransactionScope, and every database write inside it - redb
 /// objects, raw SQL through <c>redb.Context</c>, a second DI scope of the same database - must commit or roll
 /// back with that scope. Before the plan none of the three providers did it:

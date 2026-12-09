@@ -69,7 +69,7 @@ namespace redb.Core.Data
         ///   <item>MSSQL and PostgreSQL inside a TransactionScope: another connection would be a second
         ///   connection in the transaction (a distributed transaction). Keys come through the scope's
         ///   wrapper on the transaction's connection; sequences are not transactional, so a rollback leaves
-        ///   a gap, never a duplicate (plan docs/V4/AMBIENT_TRANSACTION_PLAN.md).</item>
+        ///   a gap, never a duplicate.</item>
         /// </list>
         /// Default: null - the refill uses its own connection.
         /// </summary>

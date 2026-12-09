@@ -25,6 +25,247 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 Pending changes live in `changelog/unreleased/` until the release; `pwsh scripts/changelog.ps1 -Preview` shows them.
 
+## [4.8.1] — 2026-12-09
+
+### Security
+
+- **`ValidateUserAsync` hardened.** A legacy salted SHA256 password hash is rewritten as bcrypt on the first successful
+  login, every refused login costs the same as a wrong password, and a database error during the check is logged as an
+  error (the login is still refused). Nothing to do; a custom `ISqlDialect` without the new password statement keeps the old hash. Packages: `redb.Core`, `redb.Postgres`, `redb.MSSql`, `redb.SQLite`.
+
+### Added
+
+- **`BulkInsertTimeout` sets how long one bulk load of a save may run.** On SQL Server the `SqlBulkCopy` of
+  `AddNewObjectsAsync` and the batch save stopped after a fixed 30 seconds that the connection string could not change;
+  set the option on a busy server (`TimeSpan.Zero` for no limit). It also sets the PostgreSQL `COPY`; unset, nothing changes. Packages: `redb.Core`, `redb.MSSql`, `redb.Postgres`.
+- **Your own SQL command in redb's transaction, on redb's connection.** `IRedbConnection.LeaseAsync` lends the connection
+  redb works on, with the transaction your command must use and a `CreateCommand()` bound to it, so a command of yours and
+  a redb save commit together without a second connection (no distributed transaction, no SQLite lock wait). The rules for
+  the holder are in the README section "Your own SQL in redb's transaction". Packages: `redb.Core`, `redb.Postgres`, `redb.MSSql`, `redb.SQLite`.
+- **A `.redb` dump names the schema version of the database it came from.** The header gains `source_schema`: the redb
+  module version on PostgreSQL and SQL Server, the file schema version on SQLite. The format version stays `1.0`;
+  the import does not require the property, so dumps written before it import as they did. Packages: `redb.Export`, `redb.CLI`.
+
+### Changed
+
+- **A class instance saved into an `object` property, an `object` dictionary value or an `object` list item is now
+  warned about in the log.** Its fields were never stored there (only its text or an empty element); the save still
+  succeeds as before. To store the fields, declare the property or the collection element with the class type. Packages: `redb.Core`.
+- **SQL Server Pro: a page in id order under a `Contains` on an array of text stops when it is full.** With the query
+  planner on, such a page first reads a bounded number of the array's values in object order and runs as before only
+  when they do not fill it: on 100 000 objects, two wide values went from 114-228 ms to about 31 ms, a page that is not
+  filled that way pays 3-7 ms more. Answers do not change. Packages: `redb.MSSql.Pro`.
+- **SQL Server Pro: `WhereHasAncestor` with a `maxDepth` above 1 walks down from the matching ancestors.** On a tree
+  query with no root, parents, depth limit or other tree filter of its own, the descendants down to `maxDepth` are read in
+  the statement that reads the page, as without `maxDepth` and with `maxDepth` 1 already; the statement that listed them
+  and the query that took their ids back as parameters are gone. Answers do not change. Packages: `redb.MSSql.Pro`.
+- **SQL Server Pro: `WhereHasDescendant` reads in one round trip.** On a tree query with no root, parents or other tree
+  filter of its own, in either planner mode, the objects above the matching descendants are found in the batch of the
+  statement that reads the nodes, instead of a statement of their own whose ids came back as one parameter each. Answers
+  do not change. Packages: `redb.MSSql.Pro`.
+
+### Deprecated
+
+- **Per-user configuration is deprecated.** `IUserConfigurationService`, `UserConfigurationService`,
+  `UserConfigurationProps`, `EffectiveUserConfiguration`, `DefaultUserConfigurationInitializer` and the configuration
+  get/set methods of `IUserProvider` and `IRoleProvider` now carry `[Obsolete]`. These settings never affected saving,
+  loading or caches, so nobody loses behaviour; the types stay, and are registered and synced as before, until the next
+  major version removes them. Packages: `redb.Core`.
+
+### Fixed
+
+- **A filter `p.Kind == MyEnum.Value` or `!=` on an enum field works.** On a nullable or non-nullable enum, with a
+  constant or a variable, it failed with "At least one side of comparison must be a property access"; it now returns the
+  objects whose stored name matches, as `Contains` over enum values already did. Packages: `redb.Core`.
+- **ChangeTracking no longer drops a change whose values hash like the old ones.** Under ChangeTracking a save was skipped
+  as unchanged when the new values joined into the same hash text as the stored ones, for example `"x|y"` and `""`
+  changed to `"x"` and `"y|"`, `["a,b"]` to `["a", "b"]`, `null` to `""` or `"null"`, or a dictionary key of a class without
+  `ToString()` changed; the change was lost. Such objects get a new hash and are rewritten once on their next save. Packages: `redb.Core`. Upgrade: [UPGRADING.md](UPGRADING.md#object-hashes-of-some-values-change-re-save-subtree-unique-keys).
+- **A failed `AddNewObjectsAsync` no longer leaves objects without values.** Outside a transaction of your own, the object
+  rows and their values now go in as one unit: when the values fail (for example on a `[RedbUnique]` key), no object of
+  the call stays behind. Inside your own transaction nothing changes: your rollback undoes the call as before. Packages: `redb.Core`.
+- **A create after a restore into a running application no longer replaces a restored object.** An application that
+  kept running while its database was restored or imported could hand out ids it had reserved before, and a save of a
+  new object then updated the restored object with that id. Creates now fail once with an `InvalidOperationException`
+  that names the cause, the reserved ids are reset and the next save takes fresh ones. Restart applications after an
+  import or restore; `redb import --help` says so too. Packages: `redb.Core`, `redb.CLI`.
+- **Creating objects after another node changed the scheme checks the scheme too.** `SaveAsync` of new objects only and
+  `AddNewObjectsAsync` now read the changed scheme and write by it, where they failed on a removed field or wrote a changed
+  type to its old column. The version rule now applies to creates as well: a class older than the scheme's version gets
+  `RedbPropsClassOlderException` on a create, as it already did on an update; upgrade the class on every node. Packages: `redb.Core`.
+- **A changed dictionary key type is checked against the stored keys.** The sync used to change the key type and leave
+  the keys as they were, so a key that does not read as the new type (`"abc"` for `int`) failed every later load of the
+  object. Such a change is now refused with `RedbTypeMigrationException`, which names the keys; keys are not converted. Packages: `redb.Core`.
+- **A property with a collection redb does not store is refused at start, with the property named.**
+  `List<List<T>>`, `T[][]`, `List<T[]>`, a list or array of dictionaries, a dictionary of lists or of dictionaries and
+  `T[,]` throw `RedbNestedCollectionException`; `HashSet<T>`, `ISet<T>`, `ObservableCollection<T>`, `Queue<T>`,
+  `Stack<T>`, `IReadOnlyList<T>`, `SortedDictionary<K, V>`, `IReadOnlyDictionary<K, V>` and other collection types
+  throw `RedbUnsupportedCollectionException`, which lists the supported ones. They were stored as the name of their type
+  and the object could not be loaded; a save against a scheme synced earlier now refuses before writing. Packages: `redb.Core`. Upgrade: [UPGRADING.md](UPGRADING.md#collections-redb-does-not-store-are-refused).
+- **A Props class with an indexer can be saved.** The save of such a class, or of a class holding one in a nested
+  property, failed with `TargetParameterCountException`. It now saves the properties; the indexer is not a field and is
+  not stored, as the scheme sync already treated it. Packages: `redb.Core`.
+- **A save of props that hold a reference cycle no longer crashes the process.** A nested class that refers back to an
+  object above it (for example a `Parent` property) made the object hash recurse until the stack overflowed. The save now
+  stops with an `InvalidOperationException` naming the type and writes nothing; mark the back-reference `[RedbIgnore]` or
+  link such objects as `RedbObject` references. One instance used twice without a cycle hashes as before. Packages: `redb.Core`.
+- **A save after another node changed the scheme no longer fails.** With several processes on one database, once one of
+  them renamed or removed a field of a scheme, another process that had already saved objects of that scheme failed every
+  further save of them (a unique or foreign key violation) until it restarted, and after a type change it wrote the old
+  column. The save now reads the changed scheme and writes by it. Nothing to do after the upgrade. Packages: `redb.Core`.
+- **A save under the id of an object of another scheme is refused.** Saving a `RedbObject<A>` with the id of a stored
+  object of another class, or of an object in the trash, deleted that object's values and wrote the values of `A` into it.
+  The save now throws `RedbSchemeMismatchException` and writes nothing. Packages: `redb.Core`.
+- **On SQL Server a dictionary key longer than 430 characters is refused with a clear error before the save writes.**
+  It used to fail with a database truncation error in the middle of the save; now `RedbDictionaryKeyTooLongException`
+  names the property, the key length and the limit. PostgreSQL and SQLite keep accepting keys of any length. Packages: `redb.Core`, `redb.MSSql`.
+- **On SQL Server a save that the server aborts now fails with the server's error.** A command timeout or a deadlock
+  used to surface as `InvalidOperationException: This SqlTransaction has completed`, and a deadlocked save was not
+  retried; now the `SqlException` (-2, 1205) comes through and deadlocks are retried. The rollback error is in `Data["redb:RollbackFailure"]`. Packages: `redb.Core`, `redb.MSSql`.
+- **A property changed between `TimeSpan`/`TimeOnly` and a date no longer converts its values into nonsense.** The sync
+  read the stored ticks as Unix seconds (one hour became a date in the year 3110) and a date as ticks (a few minutes),
+  and reported success. With stored values this change is now refused with `RedbTypeMigrationException` and nothing
+  changes; `long`/`int` to a date and back still converts as Unix seconds. Packages: `redb.Core`.
+- **A dictionary key keeps every part of a value tuple in it.** A tuple key of eight or more fields lost the fields after
+  the seventh, and a value tuple inside a key (a field of a tuple key, an item of a `Tuple<>`, a property of a key class)
+  was lost whole, so keys differing only there collided. Lost parts already stored cannot be restored; such an entry is
+  written once more under its full key on its next save. Packages: `redb.Core`. Upgrade: [UPGRADING.md](UPGRADING.md#dictionary-keys-that-hold-a-valuetuple).
+- **`MinAsync` and `MaxAsync` over a date field return the stored value on PostgreSQL and SQL Server.** Over a
+  `DateTime`, `DateTimeOffset` or `DateOnly` field they returned null or failed with an `InvalidCastException`,
+  depending on the provider, although the objects had values. Nothing to do; SQLite and `TimeSpan`/`TimeOnly` were not affected. Packages: `redb.Core`.
+- **Pro data migrations: `DefaultValue` and `Transform` run, values are written as a save writes them, and `ComputedFrom`
+  releases the replaced unique key.** Since 4.0.0 `.DefaultValue(...)` and `.Transform(...)` failed on every database
+  and were not recorded, so they run at the next `MigrateAsync`; every value kind, in any culture, and a captured
+  variable in a `ComputedFrom` lambda now work. On SQL Server a `ComputedFrom` text constant stored characters outside
+  the code page as `?`: set such values again. For a `ComputedFrom` onto a `[RedbUnique]` property already applied,
+  `RecomputeUniqueAsync` rebuilds the keys. Packages: `redb.Core.Pro`.
+- **Pro loads a list declared as `IList<T>`, `ICollection<T>` or `IEnumerable<T>`.** With an `int`, `short`, `byte`,
+  `float` or nullable element, a class element or an empty list the load threw "cannot be converted to IList<...>", and a
+  list of `RedbObject<T>` behind such an interface came back null. The rows were stored correctly; they now read back as
+  with `List<T>`, as the free providers already did. Packages: `redb.Core.Pro`.
+- **A Pro data migration that fails no longer leaves its values changed.** A migration that failed after it had changed
+  the values (for example while recording itself in the migration history) counted as not applied, and the next run
+  applied its computation a second time. A migration's value change and its history row are now one unit: a failed
+  migration changes nothing, inside a caller's transaction too, which stays usable. Packages: `redb.Core.Pro`.
+- **After a Pro data migration the props cache no longer serves the values from before it.** A process that had an
+  object in its cache kept returning the old values, because the migration left the object's stored hash as it was.
+  A migration now clears that hash for the objects it may have changed (they are read from the database until their next
+  save) and drops the migrating process's cached objects of the type. With `SkipHashValidationOnCacheCheck = true` other
+  processes do not check the hash and keep serving their cached values until they restart. Packages: `redb.Core.Pro`, `redb.Postgres.Pro`, `redb.MSSql.Pro`, `redb.SQLite.Pro`.
+- **A Pro migration `Transform` with arithmetic on its value no longer overwrites or fails.** The value was left out of
+  the SQL: `Transform(v => v + 1)` wrote 1 into every value of the property and reported success, other operators
+  (`v * 2`, `100 - v`) failed. If you ran such a `Transform` on an earlier version, check that property's data. A `??`
+  inside a larger expression no longer drops what came before it, and an expression the migration cannot translate
+  (a negation, a nested property, a conditional) is now refused instead of being written without that part. Packages: `redb.Core.Pro`.
+- **Pro migrations: a save after a migration of a field inside a nested class keeps the saved value.** After a
+  migration that changed such a field (`Property("Details.Qty")`), a save of an object loaded before the migration could
+  keep the migrated value instead of the saved one. Nothing to do; a dialect from another package that does not
+  implement the new `ISqlDialectPro.Migration_ResetAncestorNodeHashes` refuses such a migration. Packages: `redb.Core.Pro`, `redb.Postgres.Pro`, `redb.MSSql.Pro`, `redb.SQLite.Pro`.
+- **A database moved by export and import keeps its data migration history.** After an import, the data migrations
+  (redb Pro) of the source could be applied again on the next start; the dump now carries their history. Dumps made by an
+  earlier version do not: export the source again, or check which migrations the data has before running them. Packages: `redb.Export`, `redb.CLI`.
+- **`redb init` on SQL Server names a half-created schema.** When the creation script failed in the middle, the database
+  kept part of the schema, and running `redb init` again advised an upgrade, which cannot complete it. It now says the
+  schema is incomplete and that the database has to be dropped and created before `redb init` runs again. Packages: `redb.Export`, `redb.CLI`.
+- **`redb export` and `redb flat` no longer stall on large values from SQL Server.** Reading a byte array or a long text
+  of megabytes took time that grew with the square of its size: 10 MB about 1.7 s, 50 MB about 41 s per value. The
+  SQL Server readers now run in sequential mode and take such values in a fraction of a second. Nothing to do. Packages: `redb.Export`, `redb.CLI`.
+- **On SQL Server `RollbackAsync` of your own transaction no longer throws after the server aborted it** (timeout,
+  deadlock): it used to throw `This SqlTransaction has completed` from your catch block and hide the real error. A
+  rollback after your own commit or rollback still throws. Packages: `redb.MSSql`.
+- **SQL Server: a trash container under an object that is soft-deleted later is still purged on its own.** A container made
+  with `trashParentId` stayed under its parent when that parent (or an object above it) went to the trash, and was
+  removed with it past the live-reference check, or made that purge fail. The soft delete now moves such containers to
+  the root, so each is scanned, listed and purged as before. Packages: `redb.MSSql`.
+- **SQL Server: a trash container created under a parent is purged by the background deletion service.** A container from
+  `SoftDeleteAsync(ids, trashParentId)` or `IBackgroundDeletionService.DeleteAsync` with a parent stayed pending for
+  ever and `GetUserActiveDeletionsAsync` did not list it. Both now find every container, with a parent or without one. A
+  trash parent that is itself in the trash is refused with an `ArgumentException`; it made a container nobody purged. Packages: `redb.MSSql`, `redb.Core`.
+- **`RepairBaseIndexesAsync` on SQL Server and PostgreSQL lists duplicate rows instead of failing.** When rows in
+  `_values` broke one of the one-value-per-place unique indexes, the repair ran `CREATE UNIQUE INDEX` into them and threw.
+  Now it leaves that index unbuilt, names it in `NotBuilt` and `Reason`, and lists the places in `Duplicates`, as on
+  SQLite. Nothing is deleted. Nothing to do; remove the listed copies and repair again. Packages: `redb.MSSql`, `redb.Postgres`.
+- **Large values read asynchronously from SQL Server no longer take seconds to minutes.** A byte array or a long text of
+  megabytes (in `LoadAsync`, a query, or a grouping result) took time that grew with the square of its size: 10 MB about
+  1.7 s and 50 MB about 41 s. It is now read sequentially, about as fast as a synchronous read. Nothing to do. Packages: `redb.MSSql`, `redb.MSSql.Pro`.
+- **SQL Server Pro: tree queries read more than 100 levels down.** A tree query under one root or parent with the query
+  planner off, and `WhereHasAncestor` with a root, parents or another tree filter beside it in either planner mode, failed
+  with "The maximum recursion 100 has been exhausted" when their depth limit reached past 100 levels; they now read down
+  to the limit. Packages: `redb.MSSql.Pro`.
+- **SQL Server Pro: `GroupBy` over a whole list or dictionary field groups by the whole collection, and `g.Key` is the
+  collection.** The key was empty in a flat query and one arbitrary element of it in a tree, so objects with different lists shared a group, and
+  reading `g.Key` as the collection threw. The key is now the one `OrderBy` and `DistinctBy` read: the list in index
+  order, a dictionary as its entries in key order, so dictionaries with equal values under different keys are different
+  groups. `g.Key` reads back as `List<T>`, `T[]` or `Dictionary<K,V>`, also inside an anonymous key. An empty list and a
+  missing one are different groups. Flat, tree and with a window over the groups. Packages: `redb.MSSql.Pro`.
+- **SQL Server Pro: `OrderBy` and `DistinctBy` over a whole list or dictionary field read the whole field.** With no
+  filter that needs the pivot, the sort read one row of the field that holds no value and the objects came back in id
+  order; the streams form of `DistinctBy` compared one arbitrary element. Both now read the field as one key, its JSON text:
+  a list as an array in index order, a dictionary as an object of its entries in key order. Lists sort by that text, so
+  `[10]` comes before `[9]`. Packages: `redb.MSSql.Pro`.
+- **SQL Server Pro: `DistinctBy` over a whole list field reads the list in its own order.** The list was joined into one
+  key in whatever order the query plan read its elements, so two equal lists could count as different keys, and a sort by
+  that key could change between runs. The elements are now joined by their index, the entries of a dictionary by their
+  key. Packages: `redb.MSSql.Pro`.
+- **PostgreSQL 15 is the lowest supported server, as it always had to be.** The schema has used `NULLS NOT DISTINCT`
+  since before 4.0, so creating it on PostgreSQL 14 failed with a syntax error; the README said 14+. Now the service and
+  `redb init` refuse an older server first, naming the version found and the one required. Packages: `redb.Postgres`, `redb.Export`.
+- **PostgreSQL: the `StringCollation` index is repaired after an interrupted build when the collation name is long.** With a
+  collation name over 36 characters the index stayed invalid and every start logged it as built; now the leftover is dropped and the index is built again. Packages: `redb.Postgres`.
+- **PostgreSQL: a trash container under an object that is soft-deleted later is still purged on its own.** A container made
+  with `trashParentId` stayed under its parent when that parent (or an object above it) went to the trash, and was
+  removed with it past the live-reference check, or made that purge fail. The soft delete now moves such containers to
+  the root, so each is scanned, listed and purged as before. Packages: `redb.Postgres`.
+- **PostgreSQL: a trash container created under a parent is purged by the background deletion service.** A container from
+  `SoftDeleteAsync(ids, trashParentId)` or `IBackgroundDeletionService.DeleteAsync` with a parent stayed pending for
+  ever and `GetUserActiveDeletionsAsync` did not list it. Both now find every container, with a parent or without one. A
+  trash parent that is itself in the trash is refused with an `ArgumentException`; it made a container nobody purged. Packages: `redb.Postgres`, `redb.Core`.
+- **PostgreSQL Pro: `GroupBy` over a whole list or dictionary field groups by the whole collection, and `g.Key` is the
+  collection.** The key was empty in a flat query and its elements in no set order in a tree, so objects with different lists shared a group, and
+  reading `g.Key` as the collection threw. The key is now the one `OrderBy` and `DistinctBy` read: the list in index
+  order, a dictionary as its entries in key order, so dictionaries with equal values under different keys are different
+  groups. `g.Key` reads back as `List<T>`, `T[]` or `Dictionary<K,V>`, also inside an anonymous key. An empty list and a
+  missing one are different groups. Flat, tree and with a window over the groups. Packages: `redb.Postgres.Pro`.
+- **PostgreSQL Pro: `OrderBy` and `DistinctBy` over a whole list or dictionary field read the whole field in a fixed
+  order.** With no filter that needs the pivot, the sort read one arbitrary element of the field; the pivot joined the
+  elements in the order the query plan read them, so equal lists could count as different keys. The field is now one key
+  on every path, its JSON text: a list as an array in index order, a dictionary as an object of its entries in key order.
+  A list sorts by that text as on SQLite and SQL Server, so `[10]` comes before `[9]`, no longer by its elements. Packages: `redb.Postgres.Pro`.
+- **SQLite: one value per place is enforced by unique indexes, as on PostgreSQL and SQL Server.** New files get the three
+  `UIX__values__structure_object*` indexes; an existing file is named by the index check at start-up, and `redb indexes
+  repair` / `RepairBaseIndexesAsync` builds them. A place that already holds two rows is listed in the new
+  `RedbIndexRepairResult.Duplicates` and its index is left unbuilt; nothing is deleted. Packages: `redb.SQLite`, `redb.Core`. Upgrade: [UPGRADING.md](UPGRADING.md#sqlite-run-the-index-repair-once-after-the-upgrade).
+- **A SQLite file whose creation fails is no longer left half created.** An error in the middle of the creation script
+  was not reported: the file kept the tables before it, was stamped as current, and later failed far from the cause (a
+  foreign key error at the first scheme sync). The error is now reported and the whole creation is rolled back, so the
+  next start creates the file from the beginning. A file left half created by an earlier version: delete it and start again. Packages: `redb.SQLite`, `redb.SQLite.Pro`.
+- **SQLite: a trash container under an object that is soft-deleted later is still purged on its own.** A container made
+  with `trashParentId` stayed under its parent when that parent (or an object above it) went to the trash, and was
+  removed with it past the live-reference check, or made that purge fail. The soft delete now moves such containers to
+  the root, so each is scanned, listed and purged as before. Packages: `redb.SQLite`.
+- **SQLite: a trash container created under a parent is purged by the background deletion service.** A container from
+  `SoftDeleteAsync(ids, trashParentId)` or `IBackgroundDeletionService.DeleteAsync` with a parent stayed pending for
+  ever and `GetUserActiveDeletionsAsync` did not list it. Both now find every container, with a parent or without one. A
+  trash parent that is itself in the trash is refused with an `ArgumentException`; it made a container nobody purged. Packages: `redb.SQLite`, `redb.Core`.
+- **SQLite Pro reads the JSON of an object without a manual extension path.** `LoadJsonAsync`, and the load of a linked
+  object whose scheme has no class in the process, failed with "no such function: get_object_json" unless the
+  application set `SqliteDataSource.NativeExtensionPath` or `REDB_SQLITE_EXTENSION`. The Pro registration now finds the
+  extension shipped with `redb.SQLite` as the open registration does; an explicit path still wins. Packages: `redb.SQLite.Pro`.
+- **`StringCollation` works on SQLite with the Pro package.** Ignore-case comparisons (`Contains`, `StartsWith`,
+  `EndsWith` with `IgnoreCase`, `ToLower`, `ToUpper`) folded only ASCII letters there, so Cyrillic, Greek or accented
+  Latin text was not found in another case; the free package already folded them. Nothing to do after the upgrade. Packages: `redb.SQLite.Pro`.
+- **SQLite Pro: `GroupBy` over a whole list or dictionary field groups by the whole collection, and `g.Key` is the
+  collection.** The key was empty in a flat query and its largest element in a tree, so objects with different lists shared a group, and
+  reading `g.Key` as the collection threw. The key is now the one `OrderBy` and `DistinctBy` read: the list in index
+  order, a dictionary as its entries in key order, so dictionaries with equal values under different keys are different
+  groups. `g.Key` reads back as `List<T>`, `T[]` or `Dictionary<K,V>`, also inside an anonymous key. An empty list and a
+  missing one are different groups. Flat, tree and with a window over the groups. Packages: `redb.SQLite.Pro`.
+- **SQLite Pro: `OrderBy` and `DistinctBy` over a whole list or dictionary field read the whole field in a fixed order.**
+  With no filter that needs the pivot, the sort read one element of the field; the pivot joined the elements in the order
+  the query plan read them, so equal lists could count as different keys. The field is now one key on every path, its JSON
+  text: a list as an array in index order, a dictionary as an object of its entries in key order. Lists sort by that text,
+  so `[10]` comes before `[9]`. Packages: `redb.SQLite.Pro`.
+
 ## [4.8.0] — 2026-12-01
 
 ### Breaking

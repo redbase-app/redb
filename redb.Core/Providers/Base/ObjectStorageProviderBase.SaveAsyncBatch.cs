@@ -88,38 +88,65 @@ namespace redb.Core.Providers.Base
             return record;
         }
 
+        /// <summary>
+        /// A row of the existing-objects query: an existing object (Id, DateCreate and its scheme's hash), or one of the
+        /// listed schemes (Id 0, DateCreate null), so that a save of new objects only learns the hashes as well.
+        /// </summary>
         private sealed class IdDateCreateRow
         {
             public long Id { get; set; }
-            public DateTimeOffset DateCreate { get; set; }
+            public DateTimeOffset? DateCreate { get; set; }
 
-            /// <summary>The structure hash of the object's scheme as stored now; null from a dialect that does not read it.</summary>
+            /// <summary>The structure hash of the scheme as stored now; null from a dialect that does not read it.</summary>
             public Guid? SchemeHash { get; set; }
+
+            public long SchemeId { get; set; }
+        }
+
+        /// <summary>
+        /// The existing-objects query: the rows of <paramref name="objectIds"/> that exist, and the stored structure hash
+        /// of every scheme of <paramref name="objects"/>, in one statement. The object part is the query it always was,
+        /// on the object ids; the scheme part reads _schemes by its key.
+        /// </summary>
+        private async Task<(List<IdDateCreateRow> Existing, Dictionary<long, Guid?> HashByScheme)> SelectExistingAndSchemeHashesAsync(
+            long[] objectIds, IEnumerable<IRedbObject> objects, System.Threading.CancellationToken cancellationToken)
+        {
+            var schemeIds = objects.Select(o => o.SchemeId).Where(id => id != 0).Distinct().ToArray();
+            var rows = await _context.QueryAsync<IdDateCreateRow>(
+                Sql.ObjectStorage_SelectExistingCreateDates(), new object[] { objectIds, schemeIds }, cancellationToken);
+            var hashByScheme = new Dictionary<long, Guid?>();
+            foreach (var row in rows)
+                hashByScheme[row.SchemeId] = row.SchemeHash;
+            return (rows.Where(r => r.Id != 0).ToList(), hashByScheme);
         }
 
         /// <summary>
         /// The save's view of each scheme against the database, from the hashes the existing-objects query already
         /// returns (no round trip of its own): a cached scheme whose hash differs is read again, so a field or a version a
         /// newer build wrote since is seen by this save. Then the version rule: a class older than the version the scheme
-        /// was synchronised with saves nothing of it (a newer build may have removed fields or changed types).
+        /// was synchronised with saves nothing of it (a newer build may have removed fields or changed types). Every
+        /// object of the save counts, new ones included. Returns whether a scheme was read again.
         /// </summary>
-        private async Task EnsureSchemesCurrentForSaveAsync(
-            List<IRedbObject> objects, Dictionary<long, Guid?> hashById, System.Threading.CancellationToken cancellationToken)
+        private async Task<bool> RefreshStaleSchemesAsync(
+            IEnumerable<IRedbObject> objects, Dictionary<long, Guid?> hashByScheme, System.Threading.CancellationToken cancellationToken)
         {
-            foreach (var group in objects.Where(o => hashById.ContainsKey(o.Id)).GroupBy(o => (o.SchemeId, Type: o.GetType())))
+            var readAgain = false;
+            foreach (var group in objects.Where(o => hashByScheme.ContainsKey(o.SchemeId)).GroupBy(o => (o.SchemeId, Type: o.GetType())))
             {
                 var generic = RedbObjectTypes.GenericOf(group.Key.Type);
                 if (generic == null)
                     continue;
                 var propsType = generic.GetGenericArguments()[0];
-                var stored = hashById[group.First().Id];
+                var stored = hashByScheme[group.Key.SchemeId];
                 var scheme = await _schemeSync.GetSchemeByTypeAsync(propsType, cancellationToken);
                 if (scheme == null || scheme.Id != group.Key.SchemeId)
                     continue;
                 if (stored.HasValue && scheme.StructureHash != stored)
                 {
+                    // The invalidation drops the structure trees of the scheme as well (GlobalMetadataCache).
                     Cache.InvalidateScheme(scheme.Id);
                     Cache.InvalidateScheme(scheme.Name);
+                    readAgain = true;
                     scheme = await _schemeSync.GetSchemeByIdAsync(scheme.Id, cancellationToken);
                     if (scheme == null)
                         continue;
@@ -130,24 +157,67 @@ namespace redb.Core.Providers.Base
                 if (storedVersion > classVersion)
                     throw new Exceptions.RedbPropsClassOlderException(scheme.Name, propsType, classVersion, storedVersion);
             }
+            return readAgain;
         }
+
+        /// <summary>
+        /// A scheme of the save was changed by another process since this one cached it, and was read again before
+        /// anything was written: the save builds its value rows again from the current structures and runs once more.
+        /// The check is the first statement of each strategy, after the object locks only.
+        /// </summary>
+        private sealed class SchemeReadAgainException : Exception
+        {
+        }
+
+        /// <summary>How many times one save builds its rows again after a scheme changed under it.</summary>
+        private const int SchemeReadAgainLimit = 2;
 
         /// <summary>
         /// Ids of the objects that exist in the database. Each existing object takes its stored
         /// creation date: an object built in memory (from JSON, say) and saved onto an existing row
         /// had DateCreate 0001-01-01 after the save, while the row kept its own date.
+        /// Only the ids the caller set are looked up: an object this save gave its id is new (<see cref="_createdBySave"/>);
+        /// a save of new objects only sends the scheme part of the statement alone.
         /// </summary>
+        /// <summary>
+        /// An object saved under the id of a stored object of another scheme (a different class, or an object in the trash,
+        /// scheme -10): the update kept the stored scheme, deleted its values and wrote the values of the saved class
+        /// into it. Refused before anything is written, from the scheme the existing-objects query already returns.
+        /// </summary>
+        private static void RefuseOtherSchemeObjects(List<IRedbObject> objects, List<IdDateCreateRow> rows)
+        {
+            if (rows.Count == 0) return;
+            var storedScheme = rows.ToDictionary(r => r.Id, r => r.SchemeId);
+            foreach (var obj in objects)
+            {
+                if (obj.Id != 0 && obj.SchemeId != 0
+                    && storedScheme.TryGetValue(obj.Id, out var stored) && stored != obj.SchemeId)
+                {
+                    var type = obj.GetType().IsGenericType ? obj.GetType().GetGenericArguments()[0] : obj.GetType();
+                    throw new Exceptions.RedbSchemeMismatchException(obj.Id, type, obj.SchemeId, stored,
+                        $"Object {obj.Id} belongs to scheme {stored}" +
+                        (stored == Utils.RedbTypeIds.DeletedScheme ? " (it is in the trash)" : "") +
+                        $", but was saved as '{type.FullName ?? type.Name}' which maps to scheme {obj.SchemeId}. " +
+                        "Saving it would delete its values and write the values of another class into it; nothing was " +
+                        "written. Save a new object (id 0) or load the object under its own class.");
+                }
+            }
+        }
+
         protected async Task<HashSet<long>> SelectExistingAndTakeCreateDatesAsync(
             List<IRedbObject> objects, System.Threading.CancellationToken cancellationToken)
         {
-            var ids = objects.Select(o => o.Id).ToArray();
-            if (ids.Length == 0)
+            if (objects.Count == 0)
                 return new HashSet<long>();
+            var created = _createdBySave;
+            var ids = objects.Where(o => created == null || !created.Contains(o)).Select(o => o.Id).ToArray();
 
-            var rows = await _context.QueryAsync<IdDateCreateRow>(
-                Sql.ObjectStorage_SelectExistingCreateDates(), new object[] { ids }, cancellationToken);
-            var createdById = rows.ToDictionary(r => r.Id, r => r.DateCreate);
-            await EnsureSchemesCurrentForSaveAsync(objects, rows.ToDictionary(r => r.Id, r => r.SchemeHash), cancellationToken);
+            var (rows, hashByScheme) = await SelectExistingAndSchemeHashesAsync(ids, objects, cancellationToken);
+            RefuseOtherSchemeObjects(objects, rows);
+            var createdById = rows.ToDictionary(r => r.Id, r => r.DateCreate!.Value);
+            // The value rows of this save were built from the trees of the schemes as they were cached: built again.
+            if (await RefreshStaleSchemesAsync(objects, hashByScheme, cancellationToken))
+                throw new SchemeReadAgainException();
             foreach (var obj in objects)
             {
                 if (createdById.TryGetValue(obj.Id, out var dateCreate))
@@ -193,11 +263,20 @@ namespace redb.Core.Providers.Base
             }
             finally
             {
+                _createdBySave = null;
                 System.Threading.Interlocked.Exchange(ref _saveOperationInFlight, 0);
             }
         }
 
         private int _saveOperationInFlight;
+
+        /// <summary>
+        /// The objects of the running save that got their id from it (AssignMissingIds). They are new by definition and
+        /// are never looked up as existing: an id the key cache handed out twice (a block cached before a restore or an
+        /// import) then fails on the primary key instead of updating the row that has the id. Set and cleared by the
+        /// batch save; one save at a time per scope (CT-4).
+        /// </summary>
+        private HashSet<IRedbObject>? _createdBySave;
 
         private sealed class IdHashRow
         {
@@ -460,6 +539,7 @@ namespace redb.Core.Providers.Base
             // only these rows are locked in phase 4. Locking the ids of objects this save creates locked rows that do
             // not exist yet, and on SQL Server the lock statement then read the rows of concurrent writers.
             var existingObjectIds = allObjectsToSave.Where(o => o.Id > 0).Select(o => o.Id).ToArray();
+            _createdBySave = new HashSet<IRedbObject>(allObjectsToSave.Where(o => o.Id == 0), ReferenceEqualityComparer.Instance);
 
             // === PHASE 3: BATCH PROCESSING (REUSING PROTECTED METHODS) ===
             await AssignMissingIds(allObjectsToSave, user, cancellationToken);
@@ -485,83 +565,113 @@ namespace redb.Core.Providers.Base
                 ctUnchangedByHash = await SelectUnchangedByHashAsync(allObjectsToSave, dbHashById, cancellationToken);
 
 
-            await ProcessAllObjectsPropertiesRecursively(allObjectsToSave, allValuesToSave, ctUnchangedByHash, cancellationToken);
-
-            // === PHASE 4: STRATEGY SELECTION AND TRANSACTIONAL SAVE ===
-            // Wrapped in deadlock retry: ORDER BY _id prevents most deadlocks,
-            // but cross-table edge cases may still occur in cluster environments.
-            var strategy = _configuration.PropsSaveStrategy;
-
-            // EF pattern: if already in transaction (explicit or ambient TransactionScope) — execute inline
-            var diagIsIn = _context.IsInTransaction;
-            // var diagAmbient = System.Transactions.Transaction.Current?.TransactionInformation.LocalIdentifier ?? "<null>";
-            // System.Console.WriteLine(
-            //     $"[Diag-TX-SAVE] DECISION IsInTransaction={diagIsIn} ambient={diagAmbient} " +
-            //     $"branch={(diagIsIn ? "INLINE" : "BEGIN-NEW")} thread={System.Environment.CurrentManagedThreadId} " +
-            //     $"objsToSave={allObjectsToSave.Count}");
-            if (diagIsIn)
+            // A scheme another process changed since this one cached it is noticed by the first statement of the strategy,
+            // before anything is written (RefreshStaleSchemesAsync): the rows are then built again from the scheme
+            // as read now, and the strategy runs once more.
+            for (var readAgain = 0; ; readAgain++)
             {
-                // Lock existing objects within the caller's transaction
-                if (existingObjectIds.Length > 0)
-                {
-                    await _context.ExecuteAsync(
-                        Sql.ObjectStorage_LockObjectsForUpdate(), new object[] { existingObjectIds }, cancellationToken);
-                }
-
-                // The caller owns the transaction, and a unique violation must not leave it aborted
-                // (PostgreSQL 25P02: every follow-up statement of a catch-and-recover pattern died,
-                // SaveByUniqueAsync's own retry included - bug report п.2, 2026-09-02). The batch
-                // runs under a savepoint; the violation rolls back TO it - the transaction stays
-                // alive - and only then the typed exception leaves. Other failures propagate as
-                // before: they are not the documented recoverable case.
-                await _context.ExecuteAsync(Sql.Transaction_SavepointBegin(), System.Array.Empty<object>(), cancellationToken);
                 try
                 {
-                    await ExecuteBatchByStrategy(strategy, allObjectsToSave, allValuesToSave, ctUnchangedByHash, cancellationToken);
-                    if (Sql.Transaction_SavepointRelease() is { } release)
-                        await _context.ExecuteAsync(release, System.Array.Empty<object>(), cancellationToken);
-                }
-                catch (Exception ex) when (Data.DbErrorClassifier.IsUniqueViolation(ex))
-                {
-                    // Roll back BEFORE translating: the translation itself queries the database.
-                    // Deliberately WITHOUT ct (s3.4): the rollback must land even on a cancelled token.
-                    await _context.ExecuteAsync(Sql.Transaction_SavepointRollback());
-                    throw await TranslateUniqueViolationAsync(ex, null);
-                }
-            }
-            else
-            {
-                // Top-level: wrap in DeadlockRetry + Transaction + FOR UPDATE
-                await DeadlockRetryHelper.ExecuteWithRetryAsync(async () =>
-                {
-                    await using var transaction = await _context.BeginTransactionAsync(cancellationToken: cancellationToken);
+                    await ProcessAllObjectsPropertiesRecursively(allObjectsToSave, allValuesToSave, ctUnchangedByHash, cancellationToken);
 
-                    try
+                    // === PHASE 4: STRATEGY SELECTION AND TRANSACTIONAL SAVE ===
+                    // Wrapped in deadlock retry: ORDER BY _id prevents most deadlocks,
+                    // but cross-table edge cases may still occur in cluster environments.
+                    var strategy = _configuration.PropsSaveStrategy;
+
+                    // EF pattern: if already in transaction (explicit or ambient TransactionScope) — execute inline
+                    var diagIsIn = _context.IsInTransaction;
+                    // var diagAmbient = System.Transactions.Transaction.Current?.TransactionInformation.LocalIdentifier ?? "<null>";
+                    // System.Console.WriteLine(
+                    //     $"[Diag-TX-SAVE] DECISION IsInTransaction={diagIsIn} ambient={diagAmbient} " +
+                    //     $"branch={(diagIsIn ? "INLINE" : "BEGIN-NEW")} thread={System.Environment.CurrentManagedThreadId} " +
+                    //     $"objsToSave={allObjectsToSave.Count}");
+                    if (diagIsIn)
                     {
-                        // FOR UPDATE: lock ALL existing objects to prevent race condition
+                        // Lock existing objects within the caller's transaction
                         if (existingObjectIds.Length > 0)
                         {
                             await _context.ExecuteAsync(
                                 Sql.ObjectStorage_LockObjectsForUpdate(), new object[] { existingObjectIds }, cancellationToken);
                         }
 
-                        await ExecuteBatchByStrategy(strategy, allObjectsToSave, allValuesToSave, ctUnchangedByHash, cancellationToken);
-
-                        // The point of no return (s3.3): the LAST ct read - after a successful commit
-                        // nothing below ever consults the token again.
-                        cancellationToken.ThrowIfCancellationRequested();
-                        await transaction.CommitAsync();
-                    }
-                    catch (Exception ex)
-                    {
-                        await transaction.RollbackAsync();
-
-                        if (Data.DbErrorClassifier.IsUniqueViolation(ex))
+                        // The caller owns the transaction, and a unique violation must not leave it aborted
+                        // (PostgreSQL 25P02: every follow-up statement of a catch-and-recover pattern died,
+                        // SaveByUniqueAsync's own retry included - bug report п.2, 2026-09-02). The batch
+                        // runs under a savepoint; the violation rolls back TO it - the transaction stays
+                        // alive - and only then the typed exception leaves. Other failures propagate as
+                        // before: they are not the documented recoverable case.
+                        await _context.ExecuteAsync(Sql.Transaction_SavepointBegin(), System.Array.Empty<object>(), cancellationToken);
+                        try
+                        {
+                            await ExecuteBatchByStrategy(strategy, allObjectsToSave, allValuesToSave, ctUnchangedByHash, cancellationToken);
+                            if (Sql.Transaction_SavepointRelease() is { } release)
+                                await _context.ExecuteAsync(release, System.Array.Empty<object>(), cancellationToken);
+                        }
+                        catch (Exception ex) when (Data.DbErrorClassifier.IsUniqueViolation(ex))
+                        {
+                            // Roll back BEFORE translating: the translation itself queries the database.
+                            // Deliberately WITHOUT ct (s3.4): the rollback must land even on a cancelled token.
+                            await _context.ExecuteAsync(Sql.Transaction_SavepointRollback());
                             throw await TranslateUniqueViolationAsync(ex, null);
-
-                        throw;
+                        }
+                        catch (Exception ex) when (IsStaleKeyCache(ex, _createdBySave!.Count > 0))
+                        {
+                            await _context.ExecuteAsync(Sql.Transaction_SavepointRollback());
+                            throw StaleKeyCacheFailure(ex, _createdBySave!);
+                        }
+                        catch (SchemeReadAgainException)
+                        {
+                            // Nothing was written under the savepoint; the rows are built again and the batch runs anew.
+                            await _context.ExecuteAsync(Sql.Transaction_SavepointRollback());
+                            throw;
+                        }
                     }
-                }, cancellationToken: cancellationToken);
+                    else
+                    {
+                        // Top-level: wrap in DeadlockRetry + Transaction + FOR UPDATE
+                        await DeadlockRetryHelper.ExecuteWithRetryAsync(async () =>
+                        {
+                            await using var transaction = await _context.BeginTransactionAsync(cancellationToken: cancellationToken);
+
+                            try
+                            {
+                                // FOR UPDATE: lock ALL existing objects to prevent race condition
+                                if (existingObjectIds.Length > 0)
+                                {
+                                    await _context.ExecuteAsync(
+                                        Sql.ObjectStorage_LockObjectsForUpdate(), new object[] { existingObjectIds }, cancellationToken);
+                                }
+
+                                await ExecuteBatchByStrategy(strategy, allObjectsToSave, allValuesToSave, ctUnchangedByHash, cancellationToken);
+
+                                // The point of no return (s3.3): the LAST ct read - after a successful commit
+                                // nothing below ever consults the token again.
+                                cancellationToken.ThrowIfCancellationRequested();
+                                await transaction.CommitAsync();
+                            }
+                            catch (Exception ex)
+                            {
+                                await Data.RollbackAfterFailure.RollbackAsync(transaction, ex);
+
+                                if (Data.DbErrorClassifier.IsUniqueViolation(ex))
+                                    throw await TranslateUniqueViolationAsync(ex, null);
+                                if (IsStaleKeyCache(ex, _createdBySave!.Count > 0))
+                                    throw StaleKeyCacheFailure(ex, _createdBySave!);
+
+                                throw;
+                            }
+                        }, cancellationToken: cancellationToken);
+                    }
+                    break;
+                }
+                catch (SchemeReadAgainException)
+                {
+                    if (readAgain >= SchemeReadAgainLimit)
+                        throw new InvalidOperationException(
+                            $"A scheme of this save kept changing during the save ({readAgain + 1} times, another process synchronising it); nothing was written.");
+                    allValuesToSave.Clear();
+                }
             }
 
             // === PHASE 5: LOADERS FOR THE SAVED GRAPH, CACHE UPDATE ===

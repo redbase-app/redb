@@ -24,5 +24,12 @@ public record FieldInfo(
     string? DictKey = null,
     long? ParentStructureId = null,
     long? ElementOfArrayStructureId = null
-);
+)
+{
+    /// <summary>
+    /// True for a dictionary field: its element rows carry the key in <c>_array_index</c>. A whole dictionary is keyed by its
+    /// entries (key and value), a whole list by its elements alone; <see cref="IsArray"/> is true for both.
+    /// </summary>
+    public bool IsDictionary { get; init; }
+}
 

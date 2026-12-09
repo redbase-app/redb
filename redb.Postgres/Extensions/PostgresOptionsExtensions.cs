@@ -69,7 +69,7 @@ public static class PostgresOptionsExtensions
             // orphaned pool of idle sessions until the server-side pruner got them (2026-09-09).
             services.AddSingleton(_ => Data.NpgsqlDataSourceFactory.Create(config.ConnectionString, config.StringCollation, config.EnableLazyReferences));
             services.AddScoped<IRedbContext>(sp => 
-                new NpgsqlRedbContext(sp.GetRequiredService<Npgsql.NpgsqlDataSource>()));
+                new NpgsqlRedbContext(sp.GetRequiredService<Npgsql.NpgsqlDataSource>()) { BulkInsertTimeout = config.BulkInsertTimeout });
         }
         
         // Security
@@ -86,7 +86,9 @@ public static class PostgresOptionsExtensions
         services.AddScoped<IUserProvider, PostgresUserProvider>();
         services.AddScoped<IPermissionProvider, PostgresPermissionProvider>();
         services.AddScoped<IRedbObjectSerializer, SystemTextJsonRedbSerializer>();
+        #pragma warning disable CS0618 // per-user configuration is deprecated (RedbDeprecation.UserConfiguration); still registered until the next major
         services.AddScoped<Core.Configuration.IUserConfigurationService, Core.Configuration.UserConfigurationService>();
+        #pragma warning restore CS0618
         
         // Query providers
         services.AddScoped<ILazyPropsLoader, LazyPropsLoader>();

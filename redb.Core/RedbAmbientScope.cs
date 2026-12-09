@@ -4,15 +4,14 @@ using System.Threading;
 namespace redb.Core;
 
 /// <summary>
-/// The redb scope a lazy load runs on (owner decision 2026-09-15, plan docs/V4/PROPS_CACHE_PROD_AND_TAILS_PLAN.md §4.1): a
-/// data object owns no connection, and <see cref="Models.Entities.RedbListItem.Object"/> or the Props of a reference stub
-/// load on the live scope of whoever reads them. A service makes itself current for the flow that resolved it (its
-/// constructor) and for a block (<see cref="IRedbService.BeginAccess"/>); a read takes the nearest live service of its
-/// database.
+/// The redb scope a lazy load runs on: a data object owns no connection, and
+/// <see cref="Models.Entities.RedbListItem.Object"/> or the Props of a reference stub load on the live scope of whoever
+/// reads them. A service makes itself current for the flow that resolved it (its constructor) and for a block
+/// (<see cref="IRedbService.BeginAccess"/>); a read takes the nearest live service of its database.
 /// <para>
 /// A frame holds its service weakly and is live while the service's context is not disposed: an ended scope never
 /// answers, and a flow that outlives it simply finds the next live frame - or none. The old model opened a fresh scope and
-/// pooled connection per read wherever no loader of the right scope was attached (tsum, 2026-09-09 and 2026-09-15).
+/// pooled connection per read wherever no loader of the right scope was attached (production reports, 2026-09-09 and 2026-09-15).
 /// </para>
 /// </summary>
 internal static class RedbAmbientScope

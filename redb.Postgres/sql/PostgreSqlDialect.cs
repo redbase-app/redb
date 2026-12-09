@@ -94,6 +94,9 @@ public class PostgreSqlDialect : ISqlDialect
     public string FormatDateTimeOffsetLiteral(DateTimeOffset dto)
         => $"'{dto.UtcDateTime:yyyy-MM-ddTHH:mm:ss.ffffffZ}'::timestamptz";
 
+    public string FormatBinaryLiteral(byte[] value)
+        => "'\\x" + Convert.ToHexString(value) + "'::bytea";
+
     // ============================================================
     // === ROLES SQL ===
     // ============================================================
@@ -378,6 +381,9 @@ public class PostgreSqlDialect : ISqlDialect
     public string Users_UpdatePassword() =>
         "UPDATE _users SET _password = $1 WHERE _id = $2";
 
+    public string Users_UpdatePasswordIfUnchanged() =>
+        "UPDATE _users SET _password = $1 WHERE _id = $2 AND _password = $3";
+
     public string Users_UpdateStatus() =>
         "UPDATE _users SET _enabled = $1, _date_dismiss = $2 WHERE _id = $3";
 
@@ -613,7 +619,8 @@ public class PostgreSqlDialect : ISqlDialect
     public string SchemaLock_Release() => "SELECT pg_advisory_unlock($1)";
 
     // === ROOT STRUCTURE KEY ===
-    // PostgreSQL 14 has no NULLS NOT DISTINCT: a partial unique index over the root rows.
+    // A partial unique index over the root rows, written for PostgreSQL 14, which has no NULLS NOT DISTINCT. 15 is
+    // the lowest supported server now; the index stays as databases have it.
 
     private const string RootKeyName = "UX__structures__root";
 
@@ -691,14 +698,19 @@ public class PostgreSqlDialect : ISqlDialect
 
     /// <summary>
     /// <c>IX__values__String_pattern_&lt;slug&gt;</c>: the collation lowercased, every character other than a letter or a
-    /// digit replaced by an underscore (<c>und-x-icu</c> gives <c>IX__values__String_pattern_und_x_icu</c>).
+    /// digit replaced by an underscore (<c>und-x-icu</c> gives <c>IX__values__String_pattern_und_x_icu</c>), cut to the
+    /// 63 bytes PostgreSQL keeps of an identifier. The server cut longer names the same way when it built them, so an
+    /// existing index keeps its name, and the look-up of an INVALID leftover finds it. Two collations that share their
+    /// first 36 characters give one name; the cut stays, since a different form would rename indexes that exist.
     /// </summary>
     public string StringCollationIndexName(string collation)
     {
+        const int identifierBytes = 63; // NAMEDATALEN - 1; the name is ASCII, one byte per character
         var slug = new System.Text.StringBuilder(collation.Length);
         foreach (var ch in collation.ToLowerInvariant())
             slug.Append(char.IsAsciiLetterOrDigit(ch) ? ch : '_');
-        return "IX__values__String_pattern_" + slug;
+        var name = "IX__values__String_pattern_" + slug;
+        return name.Length > identifierBytes ? name[..identifierBytes] : name;
     }
 
     public string Structures_SelectRootDuplicates() =>
@@ -1011,7 +1023,8 @@ public class PostgreSqlDialect : ISqlDialect
         "SELECT _id as Id FROM _objects WHERE _id = ANY($1)";
 
     public string ObjectStorage_SelectExistingCreateDates() =>
-        "SELECT o._id as Id, o._date_create as DateCreate, s._structure_hash as SchemeHash FROM _objects o JOIN _schemes s ON s._id = o._id_scheme WHERE o._id = ANY($1)";
+        "SELECT o._id as Id, o._date_create as DateCreate, s._structure_hash as SchemeHash, s._id as SchemeId FROM _objects o JOIN _schemes s ON s._id = o._id_scheme WHERE o._id = ANY($1) " +
+        "UNION ALL SELECT 0, NULL, s._structure_hash, s._id FROM _schemes s WHERE s._id = ANY($2)";
 
     public string ObjectStorage_SelectIdHashPairs() =>
         "SELECT _id as Id, _hash as Hash FROM _objects WHERE _id = ANY($1)";
@@ -1188,6 +1201,18 @@ public class PostgreSqlDialect : ISqlDialect
         JOIN pg_namespace n ON n.oid = t.relnamespace
         WHERE n.nspname = current_schema() AND t.relname LIKE '\_%'
           AND NOT EXISTS (SELECT 1 FROM pg_constraint con WHERE con.conindid = x.indexrelid AND con.contype IN ('p', 'u', 'x'))
+        """;
+
+    // The repair's look for rows a unique index on the place of a value would refuse; the predicate is the index's own.
+    public string? Schema_SelectValueIndexDuplicates(IReadOnlyList<string> keyColumns, string? predicate) =>
+        $"""
+        SELECT _id_object AS "ObjectId", _id_structure AS "StructureId", COUNT(*) AS "Rows"
+        FROM _values
+        {(predicate == null ? "" : "WHERE " + predicate)}
+        GROUP BY {string.Join(", ", keyColumns)}
+        HAVING COUNT(*) > 1
+        ORDER BY _id_object, _id_structure
+        LIMIT 100
         """;
 
     // ============================================================
@@ -1381,7 +1406,7 @@ public class PostgreSqlDialect : ISqlDialect
     public string? Query_PvtModuleVersionFunction() => "pvt_module_version";
 
     // Bump together with the literal in redb.Postgres/sql/v2-pvt/99_module_version.sql.
-    public string? Query_PvtRequiredVersion() => "0.7.33";
+    public string? Query_PvtRequiredVersion() => "0.7.34";
 
     // Created next to pvt_module_version() in 99_module_version.sql.
     public string? Query_PvtModuleCompatFunction() => "pvt_module_compat";
@@ -1513,50 +1538,54 @@ public class PostgreSqlDialect : ISqlDialect
         """;
 
     /// <summary>
-    /// Gets all active deletions for a user.
+    /// Gets all active deletions for a user: every trash container of the owner, with a parent or without one.
+    /// A trash container is a trash-scheme (-10) row whose parent is not a trash-scheme row: mark_for_deletion hangs
+    /// every object it moves directly under its container, and gives the container the parent the caller named
+    /// (trashParentId) or none. The status alone does not tell them apart - it is an object's own value column.
     /// Params: $1=userId (bigint)
     /// Returns: trash_id, total, deleted, status, started_at, owner_id
     /// </summary>
     public string SoftDelete_GetUserActiveDeletions() => """
         SELECT
-            _id AS trash_id,
-            COALESCE(_value_long, 0) AS total,
-            COALESCE(_key, 0) AS deleted,
-            COALESCE(_value_string, 'pending') AS status,
-            _date_create AS started_at,
-            _id_owner AS owner_id
-        FROM _objects
-        WHERE _id_owner = $1
-          AND _id_scheme = -10
-          AND _id_parent IS NULL
-          AND _value_string IN ('pending', 'running')
-        ORDER BY _date_create DESC
+            c._id AS trash_id,
+            COALESCE(c._value_long, 0) AS total,
+            COALESCE(c._key, 0) AS deleted,
+            COALESCE(c._value_string, 'pending') AS status,
+            c._date_create AS started_at,
+            c._id_owner AS owner_id
+        FROM _objects c
+        WHERE c._id_owner = $1
+          AND c._id_scheme = -10
+          AND c._value_string IN ('pending', 'running')
+          AND NOT EXISTS (SELECT 1 FROM _objects p WHERE p._id = c._id_parent AND p._id_scheme = -10)
+        ORDER BY c._date_create DESC
         """;
 
     /// <summary>
-    /// Gets orphaned deletion tasks for recovery at startup.
+    /// Gets orphaned deletion tasks: the background worker's scan.
     /// CLUSTER-SAFE: Only returns pending OR running with stale _date_modify.
+    /// Every trash container, with a parent or without one (see <see cref="SoftDelete_GetUserActiveDeletions"/>).
     /// Params: $1=timeoutMinutes (int)
     /// Returns: trash_id, total, deleted, status, owner_id
     /// </summary>
     public string SoftDelete_GetOrphanedTasks() => """
         SELECT
-            _id AS trash_id,
-            COALESCE(_value_long, 0) AS total,
-            COALESCE(_key, 0) AS deleted,
-            COALESCE(_value_string, 'pending') AS status,
-            _id_owner AS owner_id
-        FROM _objects
-        WHERE _id_scheme = -10
-          AND _id_parent IS NULL
+            c._id AS trash_id,
+            COALESCE(c._value_long, 0) AS total,
+            COALESCE(c._key, 0) AS deleted,
+            COALESCE(c._value_string, 'pending') AS status,
+            c._id_owner AS owner_id
+        FROM _objects c
+        WHERE c._id_scheme = -10
           AND (
-            _value_string = 'pending'
+            c._value_string = 'pending'
             OR (
-              _value_string = 'running'
-              AND _date_modify < NOW() - INTERVAL '1 minute' * $1
+              c._value_string = 'running'
+              AND c._date_modify < NOW() - INTERVAL '1 minute' * $1
             )
           )
-        ORDER BY _date_create
+          AND NOT EXISTS (SELECT 1 FROM _objects p WHERE p._id = c._id_parent AND p._id_scheme = -10)
+        ORDER BY c._date_create
         """;
 
     /// <summary>

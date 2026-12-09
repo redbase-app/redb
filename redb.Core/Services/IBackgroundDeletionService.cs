@@ -18,8 +18,14 @@ public interface IBackgroundDeletionService
     /// Mark objects for deletion. Returns once <see cref="IObjectStorageProvider.SoftDeleteAsync(IEnumerable{long}, long?)"/>
     /// has re-parented the objects under the trash scheme — they disappear from regular
     /// queries immediately. The physical purge of the <c>_values</c> cascade runs in
-    /// the next worker poll cycle.
+    /// the next worker poll cycle, for a container with a <paramref name="trashParentId"/>
+    /// as for one without.
     /// </summary>
+    /// <param name="objectIds">The objects to delete; their descendants go with them.</param>
+    /// <param name="user">The user the deletion is made for; owner of the trash container.</param>
+    /// <param name="batchSize">Not used: the worker purges every container in portions of 10. Kept for
+    /// compatibility.</param>
+    /// <param name="trashParentId">Optional parent of the trash container (null = root level). When the parent or an object above it is soft-deleted later, the container moves to the root and is still purged on its own; a container created under that subtree by a concurrent transaction while the later soft delete runs is not moved.</param>
     Task<DeletionMark> DeleteAsync(
         IEnumerable<long> objectIds,
         IRedbUser user,

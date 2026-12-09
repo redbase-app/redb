@@ -1,3 +1,5 @@
+using System.Globalization;
+using redb.SQLite.Data;
 using redb.Core.Query;
 using redb.Core.Utils;
 
@@ -89,11 +91,20 @@ public class SqliteDialect : ISqlDialect
         // string starting with 'reset\_' rather than 'reset_', and no row matches.
         => $"{column} LIKE {parameter} ESCAPE '\\'";
 
+    // Dates are stored as a REAL UTC Julian day (SqliteJulian), the number a bound parameter carries: a text literal
+    // would land as TEXT in _DateTimeOffset, read back but never match a filter. "R" round-trips the double exactly.
     public string FormatDateTimeLiteral(DateTime dt)
-        => $"'{DateTimeConverter.NormalizeForStorage(dt):yyyy-MM-ddTHH:mm:ss.ffffffZ}'";
+        => SqliteJulian.ToJulian(DateTimeConverter.NormalizeForStorage(dt)).ToString("R", CultureInfo.InvariantCulture);
 
     public string FormatDateTimeOffsetLiteral(DateTimeOffset dto)
-        => $"'{dto.UtcDateTime:yyyy-MM-ddTHH:mm:ss.ffffffZ}'";
+        => SqliteJulian.ToJulian(dto).ToString("R", CultureInfo.InvariantCulture);
+
+    // The driver writes a Guid parameter as upper-case text, and SQLite compares text case-sensitively.
+    public string FormatGuidLiteral(Guid value)
+        => "'" + value.ToString("D").ToUpperInvariant() + "'";
+
+    public string FormatBooleanLiteral(bool value)
+        => value ? "1" : "0";
 
     // ============================================================
     // === ROLES SQL ===
@@ -388,6 +399,9 @@ public class SqliteDialect : ISqlDialect
 
     public string Users_UpdatePassword() =>
         "UPDATE _users SET _password = $1 WHERE _id = $2";
+
+    public string Users_UpdatePasswordIfUnchanged() =>
+        "UPDATE _users SET _password = $1 WHERE _id = $2 AND _password = $3";
 
     public string Users_UpdateStatus() =>
         "UPDATE _users SET _enabled = $1, _date_dismiss = $2 WHERE _id = $3";
@@ -975,7 +989,8 @@ public class SqliteDialect : ISqlDialect
         "SELECT _id as Id FROM _objects WHERE _id IN (SELECT value FROM json_each($1))";
 
     public string ObjectStorage_SelectExistingCreateDates() =>
-        "SELECT o._id as Id, o._date_create as DateCreate, s._structure_hash as SchemeHash FROM _objects o JOIN _schemes s ON s._id = o._id_scheme WHERE o._id IN (SELECT value FROM json_each($1))";
+        "SELECT o._id as Id, o._date_create as DateCreate, s._structure_hash as SchemeHash, s._id as SchemeId FROM _objects o JOIN _schemes s ON s._id = o._id_scheme WHERE o._id IN (SELECT value FROM json_each($1)) " +
+        "UNION ALL SELECT 0, NULL, s._structure_hash, s._id FROM _schemes s WHERE s._id IN (SELECT value FROM json_each($2))";
 
     public string ObjectStorage_SelectIdHashPairs() =>
         "SELECT _id as Id, _hash as Hash FROM _objects WHERE _id IN (SELECT value FROM json_each($1))";
@@ -1109,6 +1124,18 @@ public class SqliteDialect : ISqlDialect
         FROM sqlite_master m
         LEFT JOIN pragma_index_list(m.tbl_name) il ON il.name = m.name
         WHERE m.type = 'index' AND m.tbl_name LIKE '\_%' ESCAPE '\' AND m.name NOT LIKE 'sqlite_autoindex%'
+        """;
+
+    // The repair's look for rows a unique index on the place of a value would refuse; the predicate is the index's own.
+    public string? Schema_SelectValueIndexDuplicates(IReadOnlyList<string> keyColumns, string? predicate) =>
+        $"""
+        SELECT _id_object AS "ObjectId", _id_structure AS "StructureId", COUNT(*) AS "Rows"
+        FROM _values
+        {(predicate == null ? "" : "WHERE " + predicate)}
+        GROUP BY {string.Join(", ", keyColumns)}
+        HAVING COUNT(*) > 1
+        ORDER BY _id_object, _id_structure
+        LIMIT 100
         """;
 
     // Maximum-compat fallback: no dbstat (may not be compiled in) and no sqlite_stat1 (does
@@ -1474,6 +1501,11 @@ public class SqliteDialect : ISqlDialect
             SELECT _id FROM d
         );
         UPDATE _objects SET _value_long = changes() WHERE _id = last_insert_rowid();
+        -- Trash containers that lay under an object of the subtree (the mark stops at them) move to the root, so each
+        -- is still found and purged on its own; _date_modify stays, it is a running container's heartbeat.
+        UPDATE _objects SET _id_parent = NULL
+        WHERE _id_scheme = -10
+          AND _id_parent IN (SELECT _id FROM _objects WHERE _id_parent = last_insert_rowid() AND _id_scheme = -10);
         -- V4 (UNIQUE, decision 9): the trash releases the value keys too, in the same transaction;
         -- without this the trash scheme (-10) is one more uniqueness namespace (PG/MSSQL parity).
         UPDATE _values SET _unique = NULL
@@ -1577,50 +1609,54 @@ public class SqliteDialect : ISqlDialect
         """;
 
     /// <summary>
-    /// Gets all active deletions for a user.
+    /// Gets all active deletions for a user: every trash container of the owner, with a parent or without one.
+    /// A trash container is a trash-scheme (-10) row whose parent is not a trash-scheme row: the mark hangs every
+    /// object it moves directly under its container, and gives the container the parent the caller named
+    /// (trashParentId) or none. The status alone does not tell them apart - it is an object's own value column.
     /// Params: $1=userId (bigint)
     /// Returns: trash_id, total, deleted, status, started_at, owner_id
     /// </summary>
     public string SoftDelete_GetUserActiveDeletions() => """
         SELECT
-            _id AS trash_id,
-            COALESCE(_value_long, 0) AS total,
-            COALESCE(_key, 0) AS deleted,
-            COALESCE(_value_string, 'pending') AS status,
-            _date_create AS started_at,
-            _id_owner AS owner_id
-        FROM _objects
-        WHERE _id_owner = $1
-          AND _id_scheme = -10
-          AND _id_parent IS NULL
-          AND _value_string IN ('pending', 'running')
-        ORDER BY _date_create DESC
+            c._id AS trash_id,
+            COALESCE(c._value_long, 0) AS total,
+            COALESCE(c._key, 0) AS deleted,
+            COALESCE(c._value_string, 'pending') AS status,
+            c._date_create AS started_at,
+            c._id_owner AS owner_id
+        FROM _objects c
+        WHERE c._id_owner = $1
+          AND c._id_scheme = -10
+          AND c._value_string IN ('pending', 'running')
+          AND NOT EXISTS (SELECT 1 FROM _objects p WHERE p._id = c._id_parent AND p._id_scheme = -10)
+        ORDER BY c._date_create DESC
         """;
 
     /// <summary>
-    /// Gets orphaned deletion tasks for recovery at startup.
+    /// Gets orphaned deletion tasks: the background worker's scan.
     /// CLUSTER-SAFE: Only returns pending OR running with stale _date_modify.
+    /// Every trash container, with a parent or without one (see <see cref="SoftDelete_GetUserActiveDeletions"/>).
     /// Params: $1=timeoutMinutes (int)
     /// Returns: trash_id, total, deleted, status, owner_id
     /// </summary>
     public string SoftDelete_GetOrphanedTasks() => """
         SELECT
-            _id AS trash_id,
-            COALESCE(_value_long, 0) AS total,
-            COALESCE(_key, 0) AS deleted,
-            COALESCE(_value_string, 'pending') AS status,
-            _id_owner AS owner_id
-        FROM _objects
-        WHERE _id_scheme = -10
-          AND _id_parent IS NULL
+            c._id AS trash_id,
+            COALESCE(c._value_long, 0) AS total,
+            COALESCE(c._key, 0) AS deleted,
+            COALESCE(c._value_string, 'pending') AS status,
+            c._id_owner AS owner_id
+        FROM _objects c
+        WHERE c._id_scheme = -10
           AND (
-            _value_string = 'pending'
+            c._value_string = 'pending'
             OR (
-              _value_string = 'running'
-              AND _date_modify < strftime('%Y-%m-%dT%H:%M:%fZ','now','-' || $1 || ' minutes')
+              c._value_string = 'running'
+              AND c._date_modify < strftime('%Y-%m-%dT%H:%M:%fZ','now','-' || $1 || ' minutes')
             )
           )
-        ORDER BY _date_create
+          AND NOT EXISTS (SELECT 1 FROM _objects p WHERE p._id = c._id_parent AND p._id_scheme = -10)
+        ORDER BY c._date_create
         """;
 
     /// <summary>

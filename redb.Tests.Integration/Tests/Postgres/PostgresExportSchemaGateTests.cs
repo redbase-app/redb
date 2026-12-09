@@ -19,6 +19,7 @@ public class PostgresExportSchemaGateTests : ExportSchemaGateTestsBase, IAsyncLi
     protected override string ProviderName => "postgres";
     protected override bool SupportsParallel => true;
     protected override string OutdatedRemedy => "`redb schema --upgrade --provider postgres`";
+    protected override string SchemaVersionSql => "SELECT pvt_module_version()";
 
     public Task InitializeAsync()
     {

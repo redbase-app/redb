@@ -65,3 +65,16 @@ public class MigrationTargetArrayMigration : IRedbMigration<MigrationTargetProbe
                .ComputedFrom(p => p.Items[0].Qty * p.Items[0].Price);
     }
 }
+
+/// <summary>
+/// Nested-class target reached by the string overload: <c>Property(string)</c> keeps the dotted path, and the
+/// field resolver walks it to the nested structure. A transform rewrites the stored value.
+/// </summary>
+public class MigrationTargetNestedByNameMigration : IRedbMigration<MigrationTargetProbeProps>
+{
+    public void Configure(IMigrationBuilder<MigrationTargetProbeProps> builder)
+    {
+        builder.Property("Details.Qty")
+               .Transform(v => (object)((double)v * 10));
+    }
+}

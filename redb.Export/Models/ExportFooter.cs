@@ -38,6 +38,12 @@ public sealed class ExportFooter
     /// <summary>Total number of structure (field) definition records exported.</summary>
     public long TotalStructures { get; init; }
 
+    /// <summary>
+    /// Total number of migration history records exported. <c>null</c> in a file written by an earlier version, which
+    /// did not carry the migration history; the import checks the total only when it is present.
+    /// </summary>
+    public long? TotalMigrations { get; init; }
+
     /// <summary>Total number of object instance records exported.</summary>
     public long TotalObjects { get; init; }
 

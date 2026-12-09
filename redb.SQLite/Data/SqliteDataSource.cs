@@ -160,7 +160,7 @@ namespace redb.SQLite.Data
         }
 
         /// <summary>Load the REDB native extension on this connection (Free tier). No-op
-        /// when NativeExtensionPath is unset (Pro materializes/queries in C#).</summary>
+        /// when NativeExtensionPath is unset; both registrations locate the packaged one (object JSON).</summary>
         private static void LoadNativeExtension(SqliteConnection conn)
         {
             var path = NativeExtensionPath;

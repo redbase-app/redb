@@ -203,7 +203,7 @@ namespace redb.Core.Providers
         /// Actual deletion happens in background via IBackgroundDeletionService.
         /// </summary>
         /// <param name="objectIds">IDs of objects to mark for deletion</param>
-        /// <param name="trashParentId">Optional parent ID for trash container (null = root level)</param>
+        /// <param name="trashParentId">Optional parent of the trash container (null = root level). When the parent or an object above it is soft-deleted later, the container moves to the root and is still purged on its own; a container created under that subtree by a concurrent transaction while the later soft delete runs is not moved.</param>
         /// <returns>Deletion mark with trash container ID and count of marked objects</returns>
         /// <param name="cancellationToken">Cancels the operation; see the cancellation contract in the plan (OCE only, rollback always completes).</param>
         Task<DeletionMark> SoftDeleteAsync(IEnumerable<long> objectIds, long? trashParentId = null, CancellationToken cancellationToken = default);
@@ -215,7 +215,7 @@ namespace redb.Core.Providers
         /// </summary>
         /// <param name="objectIds">IDs of objects to mark for deletion</param>
         /// <param name="user">User performing the operation</param>
-        /// <param name="trashParentId">Optional parent ID for trash container (null = root level)</param>
+        /// <param name="trashParentId">Optional parent of the trash container (null = root level). When the parent or an object above it is soft-deleted later, the container moves to the root and is still purged on its own; a container created under that subtree by a concurrent transaction while the later soft delete runs is not moved.</param>
         /// <returns>Deletion mark with trash container ID and count of marked objects</returns>
         /// <param name="cancellationToken">Cancels the operation; see the cancellation contract in the plan (OCE only, rollback always completes).</param>
         Task<DeletionMark> SoftDeleteAsync(IEnumerable<long> objectIds, IRedbUser user, long? trashParentId = null, CancellationToken cancellationToken = default);
@@ -225,7 +225,7 @@ namespace redb.Core.Providers
         /// Creates a trash container and moves objects and their descendants under it.
         /// </summary>
         /// <param name="objects">Objects to mark for deletion</param>
-        /// <param name="trashParentId">Optional parent ID for trash container (null = root level)</param>
+        /// <param name="trashParentId">Optional parent of the trash container (null = root level). When the parent or an object above it is soft-deleted later, the container moves to the root and is still purged on its own; a container created under that subtree by a concurrent transaction while the later soft delete runs is not moved.</param>
         /// <returns>Deletion mark with trash container ID and count of marked objects</returns>
         /// <param name="cancellationToken">Cancels the operation; see the cancellation contract in the plan (OCE only, rollback always completes).</param>
         Task<DeletionMark> SoftDeleteAsync(IEnumerable<IRedbObject> objects, long? trashParentId = null, CancellationToken cancellationToken = default);
@@ -236,7 +236,7 @@ namespace redb.Core.Providers
         /// </summary>
         /// <param name="objects">Objects to mark for deletion</param>
         /// <param name="user">User performing the operation</param>
-        /// <param name="trashParentId">Optional parent ID for trash container (null = root level)</param>
+        /// <param name="trashParentId">Optional parent of the trash container (null = root level). When the parent or an object above it is soft-deleted later, the container moves to the root and is still purged on its own; a container created under that subtree by a concurrent transaction while the later soft delete runs is not moved.</param>
         /// <returns>Deletion mark with trash container ID and count of marked objects</returns>
         /// <param name="cancellationToken">Cancels the operation; see the cancellation contract in the plan (OCE only, rollback always completes).</param>
         Task<DeletionMark> SoftDeleteAsync(IEnumerable<IRedbObject> objects, IRedbUser user, long? trashParentId = null, CancellationToken cancellationToken = default);
@@ -249,7 +249,7 @@ namespace redb.Core.Providers
         /// <param name="batchSize">Number of objects to delete per batch</param>
         /// <param name="progress">Optional progress reporter</param>
         /// <param name="cancellationToken">Cancellation token</param>
-        /// <param name="trashParentId">Optional parent ID for trash container (null = root level)</param>
+        /// <param name="trashParentId">Optional parent of the trash container (null = root level). When the parent or an object above it is soft-deleted later, the container moves to the root and is still purged on its own; a container created under that subtree by a concurrent transaction while the later soft delete runs is not moved.</param>
         Task DeleteWithPurgeAsync(
             IEnumerable<long> objectIds, 
             int batchSize = 10,

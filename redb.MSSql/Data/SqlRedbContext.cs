@@ -48,7 +48,7 @@ public class SqlRedbContext : RedbContextBase
         _connection = new SqlRedbConnection(connectionString, lazyReferences);
         var domain = redb.Core.Models.Configuration.RedbServiceConfiguration.ComputeCacheDomain(connectionString);
         _keyGenerator = new SqlKeyGenerator(connectionString, domain, scopeConnection: () => _connection);
-        _bulkOperations = new SqlBulkOperations(_connection);
+        _bulkOperations = new SqlBulkOperations(_connection) { TimeoutSource = () => BulkInsertTimeout };
     }
 
     /// <summary>

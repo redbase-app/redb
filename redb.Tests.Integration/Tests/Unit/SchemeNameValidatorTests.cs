@@ -4,7 +4,7 @@ using redb.Core.Exceptions;
 namespace redb.Tests.Integration.Tests.Unit;
 
 /// <summary>
-/// Scenario H of docs/SCHEME_EXPLICIT_NAME_PLAN.md — the explicit-name rules, one test per rule.
+/// The explicit-name rules, one test per rule.
 /// <para>
 /// These live here rather than in the integration suite on purpose: a type declaring an invalid
 /// <c>[RedbScheme(Name = "...")]</c> cannot exist in the test assembly, because InitializeAsync
@@ -22,7 +22,7 @@ public class SchemeNameValidatorTests
     [Theory]
     [InlineData("Employee")]
     [InlineData("identity.user")]
-    [InlineData("lumi.author_stats")]
+    [InlineData("blog.author_stats")]
     [InlineData("_tsak_metrics")]
     [InlineData("redb.Core.Models.SomeProps")]
     [InlineData("Outer+Inner")]

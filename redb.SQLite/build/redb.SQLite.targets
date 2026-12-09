@@ -12,8 +12,7 @@
        The binaries are packed under buildTransitive/native/<rid>/ rather than
        the idiomatic runtimes/<rid>/native/, because platform SDKs harvest the
        latter: the .NET Android SDK pulled the linux-x64 / linux-arm64 .so files
-       into APKs by architecture (see the csproj comment and
-       docs/BLAZOR_WASM_MAUI_SQLITE_PLAN.md §13). Consequence: NuGet no longer
+       into APKs by architecture (see the csproj comment). Consequence: NuGet no longer
        delivers them for us in ANY case, so this file handles both —
 
          * no RuntimeIdentifier       -> pick the binary matching the build OS;

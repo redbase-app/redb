@@ -1,6 +1,9 @@
 # Assemblies the redb.Tsak worker already provides: /app/*.dll and /app/Libs/shared/*.dll of
-# redb-tsak-worker:4.8.0. A module dependency present here is NOT packed into the .tpkg; every other
-# dependency travels inside the package.
+# redb-tsak-worker:4.8.1, and the assemblies of the ASP.NET Core shared framework of its base image that this
+# list carries (Microsoft.Extensions.*, System.Diagnostics.EventLog, System.Security.Cryptography.Pkcs). The
+# worker binds those from /usr/share/dotnet/shared: since 4.8 the SDK publishes no copy of them into /app, and a
+# copy inside a module would give ILogger, IConfiguration or IOptions a second type identity. A module
+# dependency present here is NOT packed into the .tpkg; every other dependency travels inside the package.
 #
 # The worker resolves these from its own folder and from Libs/shared next to the application
 # (Libs/shared under the app directory, not the current one). A Tsak host built locally from the
@@ -8,7 +11,8 @@
 # redb.Route.GenericFile, ...) into that host project Libs/shared - the template copies Libs/** to
 # the output - or pack them by removing them from this list.
 #
-# Regenerate when the worker image changes:
+# Regenerate when the worker image changes: the command gives the /app part; merge it in and keep the
+# shared-framework entries the list already has.
 #   docker run --rm --entrypoint sh redb-tsak-worker:<version> -c "ls /app/*.dll /app/Libs/shared/*.dll" | sed "s|.*/||" | sort -u
 #
 AWSSDK.Core.dll

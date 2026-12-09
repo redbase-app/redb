@@ -62,7 +62,7 @@
        by architecture, so linux-arm64 landed in lib/arm64-v8a and linux-x64 in
        lib/x86_64 — ~360 KB of glibc binaries that cannot run on Android, plus XA0141
        (Android 16 requires 16 KB page alignment). Found by actually building a MAUI
-       app against the package; see docs/BLAZOR_WASM_MAUI_SQLITE_PLAN.md §13.
+       app against the package.
        Out of runtimes/ nothing harvests them, and redb.SQLite.targets below does the
        delivery for every case — including RID-specific publish, which used to rely on
        NuGet flattening runtimes/<rid>/native.

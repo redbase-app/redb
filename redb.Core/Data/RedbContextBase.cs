@@ -37,6 +37,14 @@ namespace redb.Core.Data
         /// <summary>The provider's bulk operations.</summary>
         protected abstract IBulkOperations BulkOperations { get; }
 
+        /// <summary>
+        /// How long one bulk load of <see cref="Bulk"/> may run (<c>SqlBulkCopy</c> on SQL Server, binary <c>COPY</c> on
+        /// PostgreSQL); <c>null</c> keeps the driver's value, <see cref="TimeSpan.Zero"/> means no limit. SQLite has no
+        /// bulk protocol and ignores it. The registrations of the providers set it from
+        /// <see cref="Models.Configuration.RedbServiceConfiguration.BulkInsertTimeout"/>.
+        /// </summary>
+        public TimeSpan? BulkInsertTimeout { get; set; }
+
         // === CONNECTION SHORTCUTS ===
         //
         // Every command runs inside a telemetry span on RedbActivitySource (see RedbTelemetry), so the time

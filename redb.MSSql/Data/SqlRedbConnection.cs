@@ -32,7 +32,7 @@ public class SqlRedbConnection : IRedbConnection
     private bool _disposed;
     public bool IsDisposed => _disposed;
 
-    // Commands and teardown share ONE exclusion (CommandGate, tsum garage report 2026-09-11):
+    // Commands and teardown share ONE exclusion (CommandGate, a production report 2026-09-11):
     // this connection holds ONE persistent SqlConnection reused for all commands and is NOT
     // thread-safe. Two concurrent commands fail fast; a command after teardown began is
     // refused with ObjectDisposedException (the lazy loader falls back to a detached scope);
@@ -128,6 +128,29 @@ public class SqlRedbConnection : IRedbConnection
             return entry.Connection;
         }
         return await GetOpenConnectionAsync(cancellationToken);
+    }
+
+    /// <inheritdoc />
+    public async Task<RedbConnectionLease> LeaseAsync(CancellationToken cancellationToken = default)
+    {
+        // One command's hold, as every command of this wrapper takes it: this wrapper's gate, and inside an ambient
+        // transaction the lease on the transaction's connection. Both are left when the lease is given back.
+        var command = EnterCommand();
+        try
+        {
+            var connection = await GetOpenConnectionAsync(cancellationToken);
+            // SqlClient refuses a command without the transaction object on a connection with a local transaction;
+            // an enlisted connection (ambient) needs none.
+            var transaction = _currentTransaction is { IsActive: true } explicitTransaction
+                ? explicitTransaction.SqlTransaction
+                : null;
+            return new RedbConnectionLease(connection, transaction, command.Dispose);
+        }
+        catch
+        {
+            command.Dispose();
+            throw;
+        }
     }
 
     private void ThrowIfDisposed()
@@ -285,6 +308,17 @@ public class SqlRedbConnection : IRedbConnection
         return result;
     }
 
+    // ===== async reads =====
+
+    /// <summary>
+    /// The behaviour of every async read. A default reader makes ReadAsync buffer the whole row, and SqlClient (7.1.1
+    /// measured, its compatibility switch on or off) parses the received packets of that row again on every new packet:
+    /// a (max) value of 10 MB took 1.6 s and one of 50 MB 39 s. With SequentialAccess ReadAsync stops at the row, and
+    /// the synchronous IsDBNull / GetValue / GetString after it read the value linearly (40 / 162 ms). The rule of the
+    /// mode holds for every helper: the columns of a row are read in ascending order, each once, IsDBNull first.
+    /// </summary>
+    private const CommandBehavior SequentialRead = CommandBehavior.SequentialAccess;
+
     // ===== cancellation normalization (s3.1) =====
 
     /// <summary>
@@ -394,7 +428,7 @@ public class SqlRedbConnection : IRedbConnection
         try
         {
             await using var cmd = CreateCommand(conn, sql, parameters);
-            await using var reader = await NormalizeCancelAsync(() => cmd.ExecuteReaderAsync(cancellationToken), cancellationToken);
+            await using var reader = await NormalizeCancelAsync(() => cmd.ExecuteReaderAsync(SequentialRead, cancellationToken), cancellationToken);
             var first = await ReadSetAsync<T1>(reader, cancellationToken);
             var second = await reader.NextResultAsync(cancellationToken) ? await ReadSetAsync<T2>(reader, cancellationToken) : new List<T2>();
             return (first, second);
@@ -418,7 +452,7 @@ public class SqlRedbConnection : IRedbConnection
     private async Task<List<T>> QueryCoreAsync<T>(SqlConnection conn, string sql, object[] parameters, CancellationToken cancellationToken) where T : new()
     {
         await using var cmd = CreateCommand(conn, sql, parameters);
-        await using var reader = await NormalizeCancelAsync(() => cmd.ExecuteReaderAsync(cancellationToken), cancellationToken);
+        await using var reader = await NormalizeCancelAsync(() => cmd.ExecuteReaderAsync(SequentialRead, cancellationToken), cancellationToken);
         
         var results = new List<T>();
         var mapper = new SqlRowMapper<T>();
@@ -458,7 +492,7 @@ public class SqlRedbConnection : IRedbConnection
     private async Task<T?> QueryFirstOrDefaultCoreAsync<T>(SqlConnection conn, string sql, object[] parameters, CancellationToken cancellationToken) where T : class, new()
     {
         await using var cmd = CreateCommand(conn, sql, parameters);
-        await using var reader = await NormalizeCancelAsync(() => cmd.ExecuteReaderAsync(cancellationToken), cancellationToken);
+        await using var reader = await NormalizeCancelAsync(() => cmd.ExecuteReaderAsync(SequentialRead, cancellationToken), cancellationToken);
         
         // Check if this is a single 'result' column (FOR JSON output OR scalar aggregate)
         if (reader.FieldCount == 1)
@@ -554,8 +588,18 @@ public class SqlRedbConnection : IRedbConnection
     private async Task<T?> ExecuteScalarCoreAsync<T>(SqlConnection conn, string sql, object[] parameters, CancellationToken cancellationToken)
     {
         await using var cmd = CreateCommand(conn, sql, parameters);
-        var result = await NormalizeCancelAsync(() => cmd.ExecuteScalarAsync(cancellationToken), cancellationToken);
-        return CoerceScalar<T>(result);
+        if (typeof(T) != typeof(string))
+        {
+            var result = await NormalizeCancelAsync(() => cmd.ExecuteScalarAsync(cancellationToken), cancellationToken);
+            return CoerceScalar<T>(result);
+        }
+
+        // A string scalar may be one nvarchar(max) value of megabytes (the JSON of a grouping or a window), which
+        // ExecuteScalarAsync buffers as a row (SequentialRead). GetValue keeps the conversion of a non-text column.
+        await using var reader = await NormalizeCancelAsync(() => cmd.ExecuteReaderAsync(SequentialRead, cancellationToken), cancellationToken);
+        if (!await reader.ReadAsync(cancellationToken) || reader.IsDBNull(0))
+            return default;
+        return CoerceScalar<T>(reader.GetValue(0));
     }
 
     private static T? CoerceScalar<T>(object? result)
@@ -803,7 +847,7 @@ public class SqlRedbConnection : IRedbConnection
     private async Task<List<T>> QueryScalarListCoreAsync<T>(SqlConnection conn, string sql, object[] parameters, CancellationToken cancellationToken)
     {
         await using var cmd = CreateCommand(conn, sql, parameters);
-        await using var reader = await NormalizeCancelAsync(() => cmd.ExecuteReaderAsync(cancellationToken), cancellationToken);
+        await using var reader = await NormalizeCancelAsync(() => cmd.ExecuteReaderAsync(SequentialRead, cancellationToken), cancellationToken);
         
         var results = new List<T>();
         var targetType = Nullable.GetUnderlyingType(typeof(T)) ?? typeof(T);
@@ -892,13 +936,13 @@ public class SqlRedbConnection : IRedbConnection
         }
 
     
-        catch
+        catch (Exception failure)
 
     
         {
 
     
-            await tx.RollbackAsync();
+            await redb.Core.Data.RollbackAfterFailure.RollbackAsync(tx, failure);
 
     
             throw;
@@ -946,13 +990,13 @@ public class SqlRedbConnection : IRedbConnection
         }
 
     
-        catch
+        catch (Exception failure)
 
     
         {
 
     
-            await tx.RollbackAsync();
+            await redb.Core.Data.RollbackAfterFailure.RollbackAsync(tx, failure);
 
     
             throw;
@@ -984,9 +1028,9 @@ public class SqlRedbConnection : IRedbConnection
             await operations();
             await tx.CommitAsync();
         }
-        catch
+        catch (Exception failure)
         {
-            await tx.RollbackAsync();
+            await redb.Core.Data.RollbackAfterFailure.RollbackAsync(tx, failure);
             throw;
         }
     }
@@ -1009,9 +1053,9 @@ public class SqlRedbConnection : IRedbConnection
             await tx.CommitAsync();
             return result;
         }
-        catch
+        catch (Exception failure)
         {
-            await tx.RollbackAsync();
+            await redb.Core.Data.RollbackAfterFailure.RollbackAsync(tx, failure);
             throw;
         }
     }
@@ -1043,7 +1087,7 @@ public class SqlRedbConnection : IRedbConnection
     private async Task<string?> ExecuteJsonCoreAsync(SqlConnection conn, string sql, object[] parameters, CancellationToken cancellationToken)
     {
         await using var cmd = CreateCommand(conn, sql, parameters);
-        await using var reader = await NormalizeCancelAsync(() => cmd.ExecuteReaderAsync(cancellationToken), cancellationToken);
+        await using var reader = await NormalizeCancelAsync(() => cmd.ExecuteReaderAsync(SequentialRead, cancellationToken), cancellationToken);
         
         // MSSQL FOR JSON may split result across multiple rows
         var sb = new StringBuilder();
@@ -1084,7 +1128,7 @@ public class SqlRedbConnection : IRedbConnection
     private async Task<List<string>> ExecuteJsonListCoreAsync(SqlConnection conn, string sql, object[] parameters, CancellationToken cancellationToken)
     {
         await using var cmd = CreateCommand(conn, sql, parameters);
-        await using var reader = await NormalizeCancelAsync(() => cmd.ExecuteReaderAsync(cancellationToken), cancellationToken);
+        await using var reader = await NormalizeCancelAsync(() => cmd.ExecuteReaderAsync(SequentialRead, cancellationToken), cancellationToken);
         
         var results = new List<string>();
         while (await reader.ReadAsync(cancellationToken))
@@ -1112,7 +1156,7 @@ public class SqlRedbConnection : IRedbConnection
         try
         {
             await using var cmd = CreateCommand(conn, sql, parameters);
-            await using var reader = await NormalizeCancelAsync(() => cmd.ExecuteReaderAsync(cancellationToken), cancellationToken);
+            await using var reader = await NormalizeCancelAsync(() => cmd.ExecuteReaderAsync(SequentialRead, cancellationToken), cancellationToken);
             var rows = new List<Dictionary<string, object?>>();
             while (await reader.ReadAsync(cancellationToken))
             {

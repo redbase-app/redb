@@ -29,6 +29,8 @@ public sealed class ImportService
     private long _listItemsCount;
     private long _schemesCount;
     private long _structuresCount;
+    private long _migrationsCount;
+    private bool _fileCarriesMigrationHistory;
     private long _objectsCount;
     private long _permissionsCount;
     private long _valuesCount;
@@ -243,6 +245,13 @@ public sealed class ImportService
                                 await FlushTableAsync("_structures", tables.Structures, ct);
                             break;
 
+                        case "migration":
+                            AddMigrationRow(tables.Migrations, JsonSerializer.Deserialize<MigrationRecord>(line, JsonOptions)!);
+                            tables.MigrationsTotal++;
+                            if (tables.Migrations.Rows.Count >= _batchSize)
+                                await FlushTableAsync("_migrations", tables.Migrations, ct);
+                            break;
+
                         case "role":
                             AddRoleRow(tables.Roles, JsonSerializer.Deserialize<RoleRecord>(line, JsonOptions)!);
                             tables.RolesTotal++;
@@ -294,6 +303,7 @@ public sealed class ImportService
 
                         case "footer":
                             footer = JsonSerializer.Deserialize<ExportFooter>(line, JsonOptions);
+                            _fileCarriesMigrationHistory = footer?.TotalMigrations is not null;
                             if (footer?.SequenceValue > 0)
                             {
                                 sequenceValue = footer.SequenceValue;
@@ -355,6 +365,7 @@ public sealed class ImportService
                 _listsCount = tables.ListsTotal;
                 _schemesCount = tables.SchemesTotal;
                 _structuresCount = tables.StructuresTotal;
+                _migrationsCount = tables.MigrationsTotal;
                 _rolesCount = tables.RolesTotal;
                 _usersCount = tables.UsersTotal;
                 _userRolesCount = tables.UserRolesTotal;
@@ -389,6 +400,10 @@ public sealed class ImportService
 
             var timeAsText = await ImportFinishing.TimeValuesAsTextAsync(_provider, ct);
 
+            // A file of an earlier version does not carry the history of the data migrations its database had; the
+            // values arrive with every applied migration in them, and the target cannot tell which those were.
+            var historyMissing = !_fileCarriesMigrationHistory && await HasSchemesAsync(ct);
+
             var duration = DateTime.UtcNow - startTime;
 
             Console.WriteLine();
@@ -399,6 +414,14 @@ public sealed class ImportService
                     $"  Note: {timeAsText:N0} imported TimeSpan or TimeOnly value(s) are stored as text by an older version. " +
                     "Convert them with the statement of the redb upgrade notes (\"TimeSpan and TimeOnly are stored as ticks\") " +
                     "before an application reads them.");
+            }
+            if (historyMissing)
+            {
+                Console.WriteLine(
+                    "  Warning: the file was written by an earlier version and does not carry the history of the data " +
+                    "migrations (redb Pro) applied to its database. Do not run data migrations on this database before " +
+                    "checking which of them the data already has: a migration that is not idempotent would be applied " +
+                    "a second time. Exporting the source again with this version carries the history.");
             }
             Console.WriteLine($"  Duration: {duration:hh\\:mm\\:ss}");
             Console.WriteLine();
@@ -411,6 +434,7 @@ public sealed class ImportService
             Console.WriteLine($"  ListItems:   {_listItemsCount:N0}");
             Console.WriteLine($"  Schemes:     {_schemesCount:N0}");
             Console.WriteLine($"  Structures:  {_structuresCount:N0}");
+            Console.WriteLine($"  Migrations:  {_migrationsCount:N0}");
             Console.WriteLine($"  Objects:     {_objectsCount:N0}");
             Console.WriteLine($"  Permissions: {_permissionsCount:N0}");
             Console.WriteLine($"  Values:      {_valuesCount:N0}");
@@ -448,6 +472,9 @@ public sealed class ImportService
         Check("list items", footer.TotalListItems, tables.ListItemsTotal);
         Check("schemes", footer.TotalSchemes, tables.SchemesTotal);
         Check("structures", footer.TotalStructures, tables.StructuresTotal);
+        // A file of an earlier version has no such total and no migration records.
+        if (footer.TotalMigrations is { } migrations)
+            Check("migrations", migrations, tables.MigrationsTotal);
         Check("objects", footer.TotalObjects, _objectsCount);
         Check("permissions", footer.TotalPermissions, tables.PermissionsTotal);
         Check("values", footer.TotalValues, _valuesCount);
@@ -456,6 +483,14 @@ public sealed class ImportService
             throw new InvalidOperationException(
                 "The file does not hold what its footer lists (" + string.Join("; ", mismatches) + "). " +
                 "Nothing was imported; the database is unchanged.");
+    }
+
+    /// <summary>Whether the database holds any scheme after the import.</summary>
+    private async Task<bool> HasSchemesAsync(CancellationToken ct)
+    {
+        await using var cmd = _provider.Connection.CreateCommand();
+        cmd.CommandText = "SELECT COUNT(*) FROM _schemes";
+        return Convert.ToInt64(await cmd.ExecuteScalarAsync(ct), System.Globalization.CultureInfo.InvariantCulture) > 0;
     }
 
     private readonly Dictionary<string, long> _tableRowCounts = new();
@@ -501,6 +536,7 @@ public sealed class ImportService
             case "list": await FlushTableAsync("_lists", tables.Lists, ct); break;
             case "scheme": await FlushTableAsync("_schemes", tables.Schemes, ct); break;
             case "structure": await FlushTableAsync("_structures", tables.Structures, ct); break;
+            case "migration": await FlushTableAsync("_migrations", tables.Migrations, ct); break;
             case "role": await FlushTableAsync("_roles", tables.Roles, ct); break;
             case "user": await FlushTableAsync("_users", tables.Users, ct); break;
             case "user_role": await FlushTableAsync("_users_roles", tables.UserRoles, ct); break;
@@ -516,7 +552,7 @@ public sealed class ImportService
         Console.WriteLine("DRY RUN - No changes will be made");
         Console.WriteLine();
 
-        long types = 0, lists = 0, schemes = 0, structures = 0;
+        long types = 0, lists = 0, schemes = 0, structures = 0, migrations = 0;
         long roles = 0, users = 0, userRoles = 0;
         long objects = 0, listItems = 0, permissions = 0, values = 0;
 
@@ -532,6 +568,7 @@ public sealed class ImportService
                 case "list": lists++; break;
                 case "scheme": schemes++; break;
                 case "structure": structures++; break;
+                case "migration": migrations++; break;
                 case "role": roles++; break;
                 case "user": users++; break;
                 case "user_role": userRoles++; break;
@@ -551,6 +588,7 @@ public sealed class ImportService
         Console.WriteLine($"  ListItems:   {listItems:N0}");
         Console.WriteLine($"  Schemes:     {schemes:N0}");
         Console.WriteLine($"  Structures:  {structures:N0}");
+        Console.WriteLine($"  Migrations:  {migrations:N0}");
         Console.WriteLine($"  Objects:     {objects:N0}");
         Console.WriteLine($"  Permissions: {permissions:N0}");
         Console.WriteLine($"  Values:      {values:N0}");
@@ -731,6 +769,7 @@ public sealed class ImportService
         public DataTable Lists { get; } = CreateListsTable();
         public DataTable Schemes { get; } = CreateSchemesTable();
         public DataTable Structures { get; } = CreateStructuresTable();
+        public DataTable Migrations { get; } = CreateMigrationsTable();
         public DataTable Roles { get; } = CreateRolesTable();
         public DataTable Users { get; } = CreateUsersTable();
         public DataTable UserRoles { get; } = CreateUserRolesTable();
@@ -743,6 +782,7 @@ public sealed class ImportService
         public long ListsTotal { get; set; }
         public long SchemesTotal { get; set; }
         public long StructuresTotal { get; set; }
+        public long MigrationsTotal { get; set; }
         public long RolesTotal { get; set; }
         public long UsersTotal { get; set; }
         public long UserRolesTotal { get; set; }
@@ -1047,6 +1087,45 @@ public sealed class ImportService
             r.Insert ?? (object)DBNull.Value,
             r.Update ?? (object)DBNull.Value,
             r.Delete ?? (object)DBNull.Value
+        );
+    }
+
+    private static DataTable CreateMigrationsTable()
+    {
+        var dt = new DataTable();
+        dt.Columns.Add("_id", typeof(long));
+        dt.Columns.Add("_migration_id", typeof(string));
+        dt.Columns.Add("_scheme_id", typeof(long));
+        dt.Columns.Add("_structure_id", typeof(long));
+        dt.Columns.Add("_property_name", typeof(string));
+        dt.Columns.Add("_expression_hash", typeof(string));
+        dt.Columns.Add("_migration_type", typeof(string));
+        dt.Columns.Add("_applied_at", typeof(DateTimeOffset));
+        dt.Columns.Add("_applied_by", typeof(string));
+        dt.Columns.Add("_sql_executed", typeof(string));
+        // INT on PostgreSQL and SQL Server.
+        dt.Columns.Add("_affected_rows", typeof(int));
+        dt.Columns.Add("_duration_ms", typeof(int));
+        dt.Columns.Add("_dry_run", typeof(bool));
+        return dt;
+    }
+
+    private static void AddMigrationRow(DataTable dt, MigrationRecord r)
+    {
+        dt.Rows.Add(
+            r.Id,
+            r.MigrationId,
+            r.SchemeId,
+            r.StructureId ?? (object)DBNull.Value,
+            r.PropertyName ?? (object)DBNull.Value,
+            r.ExpressionHash ?? (object)DBNull.Value,
+            r.MigrationType,
+            (object)r.AppliedAt,
+            r.AppliedBy ?? (object)DBNull.Value,
+            r.SqlExecuted ?? (object)DBNull.Value,
+            r.AffectedRows.HasValue ? checked((int)r.AffectedRows.Value) : DBNull.Value,
+            r.DurationMs.HasValue ? checked((int)r.DurationMs.Value) : DBNull.Value,
+            (object)r.DryRun
         );
     }
 

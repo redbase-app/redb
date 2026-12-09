@@ -201,4 +201,3 @@ through each provider's versioned upgrade mechanism — no manual migration.
 ## See also
 
 - Runnable example: `redb.Examples`, **E003** (both mechanisms end to end).
-- Design history and decisions: `docs/V4/SUBTREE_UNIQUE_PLAN.md`.

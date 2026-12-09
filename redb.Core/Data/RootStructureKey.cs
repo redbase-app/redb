@@ -53,10 +53,10 @@ namespace redb.Core.Data
                     await own.CommitAsync();
                 return created;
             }
-            catch
+            catch (Exception failure)
             {
                 if (own != null)
-                    await own.RollbackAsync();
+                    await RollbackAfterFailure.RollbackAsync(own, failure);
                 throw;
             }
             finally

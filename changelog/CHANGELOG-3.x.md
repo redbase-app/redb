@@ -135,7 +135,7 @@ spoke up. It stays silent on an incremental build, which is how all of this reac
 > **`ExpressionSqlCache` and `CompiledQuery` are gone from `redb.Core`.** That is a public API
 > removal, which strict SemVer would put in a major. It ships as a minor deliberately: both types were
 > verified dead four ways before removal (see **Removed** below), nothing in REDB referenced them, and
-> a major would flip `LicensePolicy.FreeThroughMajor` and start charging for Pro. A consumer who did
+> a new major for two unused types was not worth its cost to every consumer. A consumer who did
 > reference either type directly has to drop that reference.
 
 ### Fixed

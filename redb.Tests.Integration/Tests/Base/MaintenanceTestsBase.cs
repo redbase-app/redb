@@ -6,7 +6,7 @@ using redb.Tests.Integration.Models;
 namespace redb.Tests.Integration.Tests.Base;
 
 /// <summary>
-/// The maintenance facade (V4, docs/V4/MAINTENANCE_FACADE_PLAN.md): one base implementation,
+/// The maintenance facade: one base implementation,
 /// all provider variability in three dialect SQL texts normalized to one alias contract.
 /// <c>AnalyzeAsync</c> refreshes planner statistics; <c>GetIndexStatsAsync</c> reads the
 /// engine's catalogs. Fields an engine cannot report are null - the pins below assert only

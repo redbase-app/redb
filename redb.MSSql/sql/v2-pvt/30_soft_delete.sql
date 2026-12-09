@@ -109,6 +109,14 @@ BEGIN
 
         SET @marked_count = @@ROWCOUNT;
 
+        -- Trash containers that lay under an object of the subtree (the walk above stops at them, at any depth) move
+        -- to the root, so each is still found by the scan and purged on its own with the live-reference check,
+        -- instead of staying under a trashed object and being cascaded away with it. _date_modify stays: it is a
+        -- running container's heartbeat.
+        UPDATE [dbo].[_objects] SET [_id_parent] = NULL
+        WHERE [_id_scheme] = -10
+          AND [_id_parent] IN (SELECT [_id] FROM [dbo].[_objects] WHERE [_id_parent] = @trash_id AND [_id_scheme] = -10);
+
         -- V4 (UNIQUE, decision 9): a soft-deleted object releases its keys, whole and at once.
         -- Same transaction as the move above: no window where the object is in the trash but
         -- its key is still taken.

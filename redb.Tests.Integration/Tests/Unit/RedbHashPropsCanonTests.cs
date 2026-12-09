@@ -6,7 +6,7 @@ using redb.Tests.Integration.Models;
 namespace redb.Tests.Integration.Tests.Unit;
 
 /// <summary>
-/// The canon of Props values inside the object hash (BR-11, redb.Tsak/docs/BOUNDARIES_AND_FOLLOWUPS.md): a value
+/// The canon of Props values inside the object hash: a value
 /// canonicalises the same on every node, whatever the process culture, and a temporal value keeps its milliseconds.
 /// The hash decides whether the ChangeTracking save writes at all, so a change the canon cannot see is a lost write.
 /// Milliseconds are the precision every database keeps (SQLite stores an OLE date, truncated to milliseconds by .NET),

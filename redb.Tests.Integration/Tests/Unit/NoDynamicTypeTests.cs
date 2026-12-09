@@ -4,7 +4,7 @@ using System.Text.RegularExpressions;
 namespace redb.Tests.Integration.Tests.Unit;
 
 /// <summary>
-/// The repository does not use the C# type <c>dynamic</c>: values are strongly typed (AGENTS.md, hard rules). The test
+/// The repository does not use the C# type <c>dynamic</c>: values are strongly typed. The test
 /// reads every C# source file of the tree it runs from (the whole repository on a development tree, the redb module on
 /// the public mirror) and fails with the file and line of each use. Comments, string and character literals and
 /// preprocessor lines are left out, so the word in prose or in a message does not count.

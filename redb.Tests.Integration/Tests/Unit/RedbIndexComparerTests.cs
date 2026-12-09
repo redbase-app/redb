@@ -66,4 +66,8 @@ public class RedbIndexComparerTests
         RedbExpectedIndex.OneLine("CREATE INDEX [IX  b]   ON [dbo].[_values]  ([_id])")
             .Should().Be("CREATE INDEX [IX  b] ON [dbo].[_values] ([_id])");
     }
+
+    [Fact]
+    public void RepairResult_TheFourParameterConstructorOf480_StillBuilds_WithNoDuplicates()
+        => new RedbIndexRepairResult([], [], [], null).Duplicates.Should().BeEmpty();
 }

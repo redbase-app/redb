@@ -9,6 +9,7 @@ namespace redb.Core.Configuration
     /// Provides merging of configurations from the chain:
     /// RedbServiceConfiguration -> Default User Config -> Role Config -> User Config
     /// </summary>
+    [System.Obsolete(RedbDeprecation.UserConfiguration)]
     public interface IUserConfigurationService
     {
         /// <summary>

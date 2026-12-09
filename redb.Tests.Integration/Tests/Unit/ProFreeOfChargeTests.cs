@@ -3,10 +3,9 @@ using System.Reflection;
 namespace redb.Tests.Integration.Tests.Unit;
 
 /// <summary>
-/// redb Pro is free of charge and needs no key, whatever the version of the package: a build of any major runs Pro
-/// without a key, and nothing is refused or counted. The licence code stays dormant; it used to start a trial counter
-/// and refuse requests for majors above 4, so a 5.0.0 build would have done that. The policy and the guard are
-/// internal, so the test reaches them by reflection and hands them the version a 5.x or 99.x package would pass.
+/// redb Pro is free of charge, whatever the version of the package: a build of any major version runs every Pro
+/// feature, and nothing is refused or counted. The policy and the guard are internal, so the test reaches them by
+/// reflection and hands them the version a package of a higher major would pass.
 /// </summary>
 [Collection("LicenseState")]
 public class ProFreeOfChargeTests

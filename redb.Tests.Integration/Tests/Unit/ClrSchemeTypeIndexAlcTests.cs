@@ -11,7 +11,7 @@ namespace redb.Tests.Integration.Tests.Unit;
 /// C1 — collectible-ALC safety of the process-global <see cref="ClrSchemeTypeIndex"/>.
 /// The index must (a) never pin a hot-reloaded plugin's <see cref="Type"/> (weak references, so the ALC
 /// can unload) and (b) treat the same logical type reloaded into a new ALC as a reload, not a name
-/// conflict. See docs/CACHING_FIXES_PLAN.md (C1).
+/// conflict.
 /// <para>
 /// Runs in its own collection: the index is process-global static, so these tests must not race the
 /// scheme-naming suite that also drives it.

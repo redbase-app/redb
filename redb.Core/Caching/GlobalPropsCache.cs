@@ -22,10 +22,10 @@ namespace redb.Core.Caching
     /// Instance is bound to specific domain, static data is shared.
     /// </summary>
     /// <remarks>
-    /// A cached graph is one instance shared by every scope. It carries nothing scope-bound (owner decision 2026-09-15, plan
-    /// docs/V4/PROPS_CACHE_PROD_AND_TAILS_PLAN.md §4.1): its reference stubs hold the scope-free loader of their database and
-    /// load on the live scope of whoever reads them; <see cref="Set{TProps}"/> only marks the graph shared, so a lazy load
-    /// inside the reader's transaction keeps nothing. The detached loader swapped in on hand-out, and the dead-scope
+    /// A cached graph is one instance shared by every scope. It carries nothing scope-bound, since a data object owns no
+    /// connection: its reference stubs hold the scope-free loader of their database and load on the live scope of whoever
+    /// reads them; <see cref="Set{TProps}"/> only marks the graph shared, so a lazy load inside the reader's transaction
+    /// keeps nothing. The detached loader swapped in on hand-out, and the dead-scope
     /// fallback installed on Set, are gone with the scope-bound loaders they compensated for.
     /// </remarks>
     public sealed class GlobalPropsCache

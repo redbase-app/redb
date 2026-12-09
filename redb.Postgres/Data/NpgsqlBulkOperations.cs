@@ -26,7 +26,20 @@ namespace redb.Postgres.Data
         {
             _db = db ?? throw new ArgumentNullException(nameof(db));
         }
-        
+
+        /// <summary>The timeout of one binary COPY, read at each load; the context hands its BulkInsertTimeout in.</summary>
+        internal Func<TimeSpan?> TimeoutSource { get; init; } = static () => null;
+
+        /// <summary>
+        /// Sets the importer's timeout from the configured one (<see cref="TimeSpan.Zero"/> is Npgsql's "no limit");
+        /// <c>null</c> leaves the importer as the connection opened it.
+        /// </summary>
+        internal static void ApplyTimeout(NpgsqlBinaryImporter writer, TimeSpan? timeout)
+        {
+            if (timeout is { } value)
+                writer.Timeout = value;
+        }
+
         // === DATE/TIME CONVERSION HELPERS ===
         
         /// <summary>
@@ -55,6 +68,7 @@ namespace redb.Postgres.Data
                     "_date_create, _date_modify, _date_begin, _date_complete, _key, " +
                     "_value_long, _value_string, _value_guid, _value_bool, _value_double, " +
                     "_value_numeric, _value_datetime, _value_bytes, _note, _hash, _value_unique) FROM STDIN (FORMAT BINARY)");
+                ApplyTimeout(writer, TimeoutSource());
                 
                 foreach (var obj in objectsList)
                 {
@@ -102,6 +116,7 @@ namespace redb.Postgres.Data
                     "COPY _values (_id, _id_structure, _id_object, _String, _Long, _Guid, " +
                     "_Double, _DateTimeOffset, _Boolean, _ByteArray, _Numeric, _ListItem, _Object, " +
                     "_unique, _array_parent_id, _array_index) FROM STDIN (FORMAT BINARY)");
+                ApplyTimeout(writer, TimeoutSource());
                 
                 foreach (var val in valuesList)
                 {

@@ -7,8 +7,7 @@ namespace redb.Tests.Integration.Tests.Unit;
 /// <summary>
 /// PropsCache (the whole-object cache behind <see cref="GlobalPropsCache"/>) unit behaviour: keyed by
 /// objectId, validated by object hash, type-safe on read, honours TTL. The fixtures run with
-/// EnablePropsCache=false, so this exercises <see cref="MemoryRedbObjectCache"/> directly. See
-/// docs/CACHING_ARCHITECTURE.md §1.2.
+/// EnablePropsCache=false, so this exercises <see cref="MemoryRedbObjectCache"/> directly.
 /// </summary>
 public class PropsCacheTests
 {

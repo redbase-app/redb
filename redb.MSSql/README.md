@@ -43,6 +43,16 @@ builder.Services.AddRedb(options => options
     .UseMsSql("Server=localhost;Database=mydb;User Id=sa;Password=pass;TrustServerCertificate=true"));
 ```
 
+## Limits
+
+- **A dictionary key is at most 430 characters** after serialization (`_array_index` is `NVARCHAR(430)`, within the
+  900-byte index key). A longer key is refused before anything is written, with
+  `RedbDictionaryKeyTooLongException` naming the property, the length and the limit. PostgreSQL and SQLite have no
+  such bound.
+- **A bulk load stops after 30 seconds by default.** `AddNewObjectsAsync` and the batch save write a large set through
+  `SqlBulkCopy`, and the connection string's `Command Timeout` does not reach its timeout. On a busy server set
+  `.Configure(c => c.BulkInsertTimeout = TimeSpan.FromMinutes(5))`; `TimeSpan.Zero` means no limit.
+
 ## Server settings
 
 With the SQL Server defaults (`max degree of parallelism` 0, `cost threshold for parallelism` 5) the free

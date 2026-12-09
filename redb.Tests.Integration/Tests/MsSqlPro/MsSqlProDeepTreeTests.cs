@@ -76,4 +76,87 @@ public class MsSqlProDeepTreeTests
         // The ancestor at level 100: the listing reaches the default 50 levels below it, so 110..119 are in.
         listed.Select(o => o.Props.Index).Should().BeEquivalentTo(deepIndexes, "the listing path of WhereHasAncestor");
     }
+
+    /// <summary>
+    /// A tree query under one root or one parent walks down with a recursive CTE when the planner is off; with a depth
+    /// limit above 100 that recursion went past SQL Server's default of 100 levels on the chain. The list, the count and
+    /// the subtree that WhereHasAncestor looks for its ancestors in, each under the node at the top of the chain.
+    /// </summary>
+    [Fact]
+    public async Task UnderOneRootOrParent_PlannerOff_ReadsMoreThan100LevelsDown()
+    {
+        var tag = await SeedChainAsync();
+        var top = (await _redb.TreeQuery<DeepChainProps>().Where(n => n.Tag == tag && n.Index == 0).ToListAsync()).Single().Id;
+        var below = Enumerable.Range(1, Depth - 1).ToList();
+
+        var restore = _redb.Configuration.EnablePvtPrefilter;
+        try
+        {
+            _redb.UpdateConfiguration(c => c.EnablePvtPrefilter = false);
+
+            (await _redb.TreeQuery<DeepChainProps>(top, 150).Where(n => n.Tag == tag).ToListAsync())
+                .Select(o => o.Props.Index).Should().BeEquivalentTo(below, "under the root");
+            (await _redb.TreeQuery<DeepChainProps>(top, 150).Where(n => n.Tag == tag).CountAsync())
+                .Should().Be(Depth - 1, "the count under the root");
+            (await _redb.TreeQuery<DeepChainProps>(new[] { top }, 150).Where(n => n.Tag == tag).ToListAsync())
+                .Select(o => o.Props.Index).Should().BeEquivalentTo(below, "under one parent");
+
+            var under = await _redb.TreeQuery<DeepChainProps>(top, 150).Where(n => n.Tag == tag)
+                .WhereHasAncestor<DeepChainProps>(n => n.Tag == tag && n.Index == 105).ToListAsync();
+            under.Select(o => o.Props.Index).Should().BeEquivalentTo(Enumerable.Range(106, Depth - 106),
+                "WhereHasAncestor looks for the ancestor in the subtree of the root");
+        }
+        finally
+        {
+            _redb.UpdateConfiguration(c => c.EnablePvtPrefilter = restore);
+        }
+    }
+
+    /// <summary>
+    /// WhereHasAncestor under a root lists the descendants of the matching ancestors first, with a recursion as deep as its
+    /// maxDepth: 150 below the node at level 5 of the chain reaches the bottom, 114 levels down, past SQL Server's default
+    /// of 100.
+    /// </summary>
+    [Fact]
+    public async Task UnderARoot_WhereHasAncestor_ListsMoreThan100LevelsDown()
+    {
+        var tag = await SeedChainAsync();
+        var top = (await _redb.TreeQuery<DeepChainProps>().Where(n => n.Tag == tag && n.Index == 0).ToListAsync()).Single().Id;
+
+        var under = await _redb.TreeQuery<DeepChainProps>(top, 150).Where(n => n.Tag == tag)
+            .WhereHasAncestor<DeepChainProps>(n => n.Tag == tag && n.Index == 5, 150).ToListAsync();
+        under.Select(o => o.Props.Index).Should().BeEquivalentTo(Enumerable.Range(6, Depth - 6));
+    }
+
+    /// <summary>
+    /// WhereHasDescendant with no root, no parents and no other tree filter climbs in the batch of the statement that
+    /// reads the nodes (a loop over a table variable, one level per pass). A match at the bottom of the chain with maxDepth
+    /// 150 climbs 119 levels to the top; without maxDepth the default 50. List and count, planner off and on.
+    /// </summary>
+    [Fact]
+    public async Task InBatch_WhereHasDescendant_ClimbsMoreThan100Levels()
+    {
+        var tag = await SeedChainAsync();
+        IRedbQueryable<DeepChainProps> Above(int? maxDepth) => _redb.TreeQuery<DeepChainProps>().Where(n => n.Tag == tag)
+            .WhereHasDescendant<DeepChainProps>(n => n.Tag == tag && n.Index == Depth - 1, maxDepth);
+
+        var restore = _redb.Configuration.EnablePvtPrefilter;
+        try
+        {
+            foreach (var on in new[] { false, true })
+            {
+                _redb.UpdateConfiguration(c => c.EnablePvtPrefilter = on);
+                var form = on ? "planner on" : "planner off";
+                (await Above(150).ToListAsync()).Select(o => o.Props.Index)
+                    .Should().BeEquivalentTo(Enumerable.Range(0, Depth - 1), $"every node above the bottom, {form}");
+                (await Above(150).CountAsync()).Should().Be(Depth - 1, $"the count, {form}");
+                (await Above(null).ToListAsync()).Select(o => o.Props.Index)
+                    .Should().BeEquivalentTo(Enumerable.Range(Depth - 51, 50), $"the default 50 levels, {form}");
+            }
+        }
+        finally
+        {
+            _redb.UpdateConfiguration(c => c.EnablePvtPrefilter = restore);
+        }
+    }
 }

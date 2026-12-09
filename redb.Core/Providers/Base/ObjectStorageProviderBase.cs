@@ -797,10 +797,25 @@ namespace redb.Core.Providers.Base
             // between them is rolled back by the transaction's owner, never left open on the handle.
             // Run again on a deadlock when this transaction is our own (DeadlockRetryHelper).
             var results = await DeadlockRetryHelper.ExecuteWithRetryAsync(_context, () => _context.ExecuteAtomicAsync(
-                () => _context.QueryAsync<MarkForDeletionResult>(
-                    Sql.SoftDelete_MarkForDeletion(),
-                    new object[] { ids, user.Id, trashParentId! },
-                    cancellationToken),
+                async () =>
+                {
+                    // A container is a trash row whose parent is not in the trash: a container placed under a trashed
+                    // object or another container would be read as a trashed object and never purged. Refused in the
+                    // mark's transaction, before anything moves. The progress query reads any trash row by id.
+                    if (trashParentId is { } parentId
+                        && (await _context.QueryAsync<TrashProgressRow>(
+                            Sql.SoftDelete_GetDeletionProgress(), new object[] { parentId }, cancellationToken)).Any())
+                    {
+                        throw new ArgumentException(
+                            $"Trash parent {parentId} is itself in the trash (a trashed object or a trash container): " +
+                            "a trash container cannot be placed inside the trash.", nameof(trashParentId));
+                    }
+
+                    return await _context.QueryAsync<MarkForDeletionResult>(
+                        Sql.SoftDelete_MarkForDeletion(),
+                        new object[] { ids, user.Id, trashParentId! },
+                        cancellationToken);
+                },
                 cancellationToken), cancellationToken: cancellationToken);
 
             var result = results.FirstOrDefault()

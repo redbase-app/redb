@@ -15,6 +15,7 @@ namespace redb.Core.Configuration;
 /// The user configuration service of every provider: the statements come from the dialect. PostgreSQL and SQLite used
 /// to carry copies of this class with the same SQL written into them.
 /// </summary>
+[System.Obsolete(RedbDeprecation.UserConfiguration)]
 public class UserConfigurationService : IUserConfigurationService
 {
     private readonly IRedbService _redbService;

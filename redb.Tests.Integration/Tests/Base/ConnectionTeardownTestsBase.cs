@@ -4,7 +4,7 @@ using redb.Core.Data;
 namespace redb.Tests.Integration.Tests.Base;
 
 /// <summary>
-/// Scope-teardown contract of <see cref="IRedbConnection"/> (tsum garage report, 2026-09-11):
+/// Scope-teardown contract of <see cref="IRedbConnection"/> (a production report, 2026-09-11):
 /// disposing a connection must not race an in-flight command. The reported shape: an HTTP
 /// exchange's ReleaseScopes() hit <c>NpgsqlOperationInProgressException</c> because a
 /// SEDA-side lazy loader was still reading through the dying scope's connection - the

@@ -43,6 +43,14 @@ public class SqlRedbTransaction : IRedbTransaction
     internal SqlTransaction SqlTransaction => _transaction;
 
     /// <summary>
+    /// The server ended the transaction while we still hold it open: SqlClient zombies a transaction the server rolled
+    /// back (command timeout, deadlock victim 1205, an error that dooms it, a broken connection) and its
+    /// <see cref="System.Data.Common.DbTransaction.Connection"/> then reads null. Read only while <see cref="IsActive"/>
+    /// is true; after our own Commit or Rollback the driver reads the same, and <see cref="IsActive"/> decides.
+    /// </summary>
+    private bool EndedByServer => _transaction.Connection is null;
+
+    /// <summary>
     /// Create new transaction wrapper.
     /// </summary>
     /// <param name="transaction">Underlying SqlTransaction.</param>
@@ -102,6 +110,15 @@ public class SqlRedbTransaction : IRedbTransaction
 
         Complete(committed: false);
 
+        if (EndedByServer)
+        {
+            // The server already rolled the transaction back (timeout, deadlock victim, dooming error): the rollback
+            // asked for has happened. Our own Commit or Rollback clears IsActive first, so a misuse still throws above.
+            IsActive = false;
+            _onDispose();
+            return;
+        }
+
         try
         {
             await _transaction.RollbackAsync();
@@ -131,8 +148,12 @@ public class SqlRedbTransaction : IRedbTransaction
         _disposed = true;
         Complete(committed: false);
 
-        // Auto-rollback if still active
-        if (IsActive)
+        // Auto-rollback if still active; nothing to roll back when the server has ended the transaction already
+        if (IsActive && EndedByServer)
+        {
+            IsActive = false;
+        }
+        else if (IsActive)
         {
             try
             {

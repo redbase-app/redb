@@ -3,7 +3,7 @@
 **Data Platform for .NET** — the Pro engine of RedBase: SQL built in C#, a query planner, parallel materialization.
 
 [![NuGet](https://img.shields.io/nuget/v/redb.Core.Pro?label=NuGet&color=blue)](https://www.nuget.org/packages/redb.Core.Pro)
-[![.NET](https://img.shields.io/badge/.NET-8%20%7C%209%20%7C%2010-purple)](https://dotnet.microsoft.com)
+[![.NET](https://img.shields.io/badge/.NET-10%20%7C%2011-purple)](https://dotnet.microsoft.com)
 [![Docs](https://img.shields.io/badge/docs-redbase.app-orange)](https://redbase.app)
 
 RedBase Pro replaces the query engine of the open-source [RedBase](https://github.com/redbase-app/redb) core. The API is
@@ -127,7 +127,7 @@ distributed free of charge.
 
 | Database | Version | Package |
 |----------|---------|---------|
-| PostgreSQL | 14+ | `redb.Postgres.Pro` |
+| PostgreSQL | 15+ | `redb.Postgres.Pro` |
 | SQL Server | 2019+ | `redb.MSSql.Pro` |
 | SQLite | 3.44+ | `redb.SQLite.Pro` — pure C#, runs in Blazor WebAssembly & mobile (MAUI) |
 

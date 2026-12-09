@@ -9,6 +9,7 @@ namespace redb.Core.Configuration
     /// Default user configuration initializer.
     /// Creates basic configuration with reasonable values on first run.
     /// </summary>
+    [System.Obsolete(RedbDeprecation.UserConfiguration)]
     public class DefaultUserConfigurationInitializer
     {
         /// <summary>

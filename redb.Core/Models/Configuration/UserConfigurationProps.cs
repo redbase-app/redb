@@ -10,6 +10,7 @@ namespace redb.Core.Models.Configuration
     /// Priority chain: RedbServiceConfiguration (sys) -> Default User Config -> Role Config -> User Config
     /// </summary>
     [RedbScheme("User configuration")]
+    [System.Obsolete(RedbDeprecation.UserConfiguration)]
     public class UserConfigurationProps
     {
         // === CACHE QUOTAS ===
@@ -89,7 +90,7 @@ namespace redb.Core.Models.Configuration
         // === STRATEGIES ===
         
         /// <summary>
-        /// EAV properties save strategy
+        /// How a save writes the Props of an object (DeleteInsert or ChangeTracking)
         /// null = use value from higher configuration
         /// </summary>
         public PropsSaveStrategy? PropsSaveStrategy { get; set; }

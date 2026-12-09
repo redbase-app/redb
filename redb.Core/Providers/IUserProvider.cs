@@ -248,6 +248,7 @@ namespace redb.Core.Providers
         /// <param name="userId">User ID</param>
         /// <returns>Configuration ID or null if not set</returns>
         /// <param name="cancellationToken">Cancels the operation (OCE only; a rollback in flight always completes).</param>
+        [System.Obsolete(RedbDeprecation.UserConfiguration)]
         Task<long?> GetUserConfigurationIdAsync(long userId,
         CancellationToken cancellationToken = default);
         
@@ -257,6 +258,7 @@ namespace redb.Core.Providers
         /// <param name="userId">User ID</param>
         /// <param name="configId">Configuration ID (RedbObject&lt;UserConfigurationProps&gt;) or null to reset</param>
         /// <param name="cancellationToken">Cancels the operation (OCE only; a rollback in flight always completes).</param>
+        [System.Obsolete(RedbDeprecation.UserConfiguration)]
         Task SetUserConfigurationAsync(long userId, long? configId,
         CancellationToken cancellationToken = default);
         

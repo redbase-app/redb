@@ -51,17 +51,19 @@ public abstract partial class SchemeSyncProviderBase : ISchemeSyncProvider, ISch
     /// </summary>
     public GlobalPropsCache PropsCache { get; }
     
-    // Structure tree cache for fast hierarchy access. The dictionaries are process-static, so
-    // the key MUST carry the cache domain: scheme ids are per-database facts and collide across
-    // databases (identical seeds), and a bare scheme-id key let one database poison another
-    // service with a foreign structure tree - the save then matched no property names and wrote
-    // ZERO value rows, silently (order-dependent cross-provider corruption, review B-10).
+    // The structure trees are cached with the schemes, per cache domain, in Cache (GlobalMetadataCache): scheme ids are
+    // per-database facts and collide across databases (review B-10), and every invalidation of a scheme drops its trees.
+
+    /// <summary>No longer used: the structure trees live in the scheme cache (<see cref="Cache"/>) and are dropped with
+    /// their scheme. Always empty; removed in the next major version.</summary>
+    [Obsolete("The structure trees live in the scheme cache (Cache) and are dropped with their scheme; this field is no longer filled or read and is removed in the next major version.")]
     protected static readonly ConcurrentDictionary<(string Domain, long SchemeId), List<StructureTreeNode>> StructureTreeCache = new();
+
+    /// <summary>No longer used: the structure subtrees live in the scheme cache (<see cref="Cache"/>) and are dropped
+    /// with their scheme. Always empty; removed in the next major version.</summary>
+    [Obsolete("The structure subtrees live in the scheme cache (Cache) and are dropped with their scheme; this field is no longer filled or read and is removed in the next major version.")]
     protected static readonly ConcurrentDictionary<(string Domain, long SchemeId, long? ParentId), List<StructureTreeNode>> SubtreeCache = new();
 
-    private string? _treeCacheDomain;
-    private string TreeCacheDomain => _treeCacheDomain ??= Configuration.GetEffectiveCacheDomain();
-    
     // C# type to REDB type mapping cache. Non-concurrent Dictionary, so it is built in a
     // local and published atomically; the lock serializes builders. Parallel scheme syncs
     // (e.g. Postgres + MSSql fixtures initializing at once) would otherwise read the cache
@@ -353,6 +355,8 @@ public abstract partial class SchemeSyncProviderBase : ISchemeSyncProvider, ISch
 
     private async Task<List<IRedbStructure>> SyncStructuresFromTypeCoreAsync<TProps>(IRedbScheme scheme, bool strictDeleteExtra, CancellationToken cancellationToken) where TProps : class
     {
+        RefuseNestedCollections(typeof(TProps));
+
         var existingStructures = await Context.QueryAsync<RedbStructure>(Sql.Structures_SelectByScheme(), new object[] { scheme.Id }, cancellationToken);
         var structuresToKeep = new List<long>();
 
@@ -477,7 +481,6 @@ public abstract partial class SchemeSyncProviderBase : ISchemeSyncProvider, ISch
                 {
                     BeforeSchemeWrite();
                     await Context.ExecuteAsync(Sql.Schemes_UpdateHash(), new object[] { newSchemeHash, scheme.Id }, cancellationToken);
-                    InvalidateStructureTreeCache(scheme.Id);
                     Cache.InvalidateScheme(scheme.Id);
                 }
             }
@@ -511,6 +514,9 @@ public abstract partial class SchemeSyncProviderBase : ISchemeSyncProvider, ISch
 
     private async Task<IRedbScheme> SyncSchemeCoreAsync<TProps>(CancellationToken cancellationToken) where TProps : class
     {
+        // Before the scheme row: a class with a collection directly inside a collection is refused with nothing written.
+        RefuseNestedCollections(typeof(TProps));
+
         var attr = GetRedbSchemeAttribute<TProps>();
         var alias = attr?.Alias;
         
@@ -635,7 +641,7 @@ public abstract partial class SchemeSyncProviderBase : ISchemeSyncProvider, ISch
             var shapeApplied = true;
             if (existingStructure != null)
             {
-                shapeApplied = await UpdateExistingStructure(existingStructure, typeId, typeName, isDictionary, isArray, keyTypeId, structureAlias, isRequired, isLazy, gate, schemeName);
+                shapeApplied = await UpdateExistingStructure(existingStructure, typeId, typeName, isDictionary, isArray, keyTypeId, structureAlias, isRequired, isLazy, gate, schemeName, keyClrType: keyType);
                 structuresToKeep.Add(existingStructure.Id);
             }
             else
@@ -695,7 +701,7 @@ public abstract partial class SchemeSyncProviderBase : ISchemeSyncProvider, ISch
     private async Task<bool> UpdateExistingStructure(
         RedbStructure structure, long typeId, string typeName,
         bool isDictionary, bool isArray, long? keyTypeId, string? alias, bool isRequired, bool isLazy, SyncGate? gate = null,
-        string? schemeName = null, CancellationToken cancellationToken = default)
+        string? schemeName = null, CancellationToken cancellationToken = default, Type? keyClrType = null)
     {
         var newCollectionKind = isDictionary ? RedbTypeIds.Dictionary : (isArray ? RedbTypeIds.Array : (long?)null);
         if (gate is { Destructive: false } && ShapeDiffers(structure, typeId, isDictionary, isArray))
@@ -733,6 +739,7 @@ public abstract partial class SchemeSyncProviderBase : ISchemeSyncProvider, ISch
             // Order matters and is load-bearing: the migration either moves the values or throws, and
             // only a completed migration is allowed to reach Structures_UpdateType. Switching the type
             // on a failed migration is what turned a bad type change into silently missing values.
+            await RefuseTicksDateChangeAsync(structure, typeId, typeName);
             BeforeSchemeWrite();
             await MigrateStructureTypeInternalAsync(
                 structure.Id, structure.IdType, typeName, structure.Name, structure.IdScheme);
@@ -751,6 +758,8 @@ public abstract partial class SchemeSyncProviderBase : ISchemeSyncProvider, ISch
         
         if (structure.KeyType != keyTypeId)
         {
+            if (structure.KeyType.HasValue && keyTypeId.HasValue && keyClrType != null)
+                await RefuseUnreadableKeysAsync(structure, keyTypeId.Value, keyClrType, cancellationToken);
             BeforeSchemeWrite();
             await Context.ExecuteAsync(Sql.Structures_UpdateKeyType(), new object[] { (object?)keyTypeId ?? DBNull.Value, structure.Id }, cancellationToken);
             structure.KeyType = keyTypeId;
@@ -865,6 +874,94 @@ public abstract partial class SchemeSyncProviderBase : ISchemeSyncProvider, ISch
             result.SuccessCount,
             affected - result.SuccessCount,
             result.Errors);
+    }
+
+    /// <summary>
+    /// A dictionary key type changes only the structure: the stored keys stay as they are, and the load reads them with
+    /// the new key type. A key that does not read under it, or reads but is written back as other text (another canon),
+    /// would fail or be lost at read. The stored keys are read once here; any such key refuses the change with
+    /// <see cref="RedbTypeMigrationException"/>, naming a few of them. No key is converted.
+    /// </summary>
+    private async Task RefuseUnreadableKeysAsync(RedbStructure structure, long newKeyTypeId, Type newKeyType, CancellationToken cancellationToken)
+    {
+        var rows = await Context.QueryAsync<RedbValue>(Sql.Values_SelectByStructure(), new object[] { structure.Id }, cancellationToken);
+        // A key row hangs off a base row of the dictionary; deeper rows of the same structure (a list inside a dictionary
+        // value) carry positions, not keys. A base row is the one whose parent is not a row of this structure (a
+        // dictionary inside an array element carries a pseudo index), as ConvertByteArrayStorageAsync tells them apart.
+        var ownIds = rows.Select(r => r.Id).ToHashSet();
+        var baseRowIds = rows.Where(r => r.ArrayParentId is not { } p || !ownIds.Contains(p)).Select(r => r.Id).ToHashSet();
+        var keys = rows.Where(r => r.ArrayIndex != null && r.ArrayParentId is { } parent && baseRowIds.Contains(parent))
+            .Select(r => r.ArrayIndex!).Distinct(StringComparer.Ordinal).ToList();
+        if (keys.Count == 0)
+            return;
+
+        var bad = new List<string>();
+        foreach (var key in keys)
+        {
+            bool reads;
+            try
+            {
+                var value = RedbKeySerializer.DeserializeObject(key, newKeyType);
+                reads = value != null && RedbKeySerializer.SerializeObject(value, newKeyType) == key;
+            }
+            catch (Exception)
+            {
+                reads = false;
+            }
+            if (!reads)
+                bad.Add(key);
+        }
+        if (bad.Count == 0)
+            return;
+
+        var oldKeyName = await ResolveTypeNameByIdAsync(structure.KeyType!.Value);
+        var newKeyName = await ResolveTypeNameByIdAsync(newKeyTypeId);
+        var shown = string.Join(", ", bad.Take(5).Select(k => $"'{k}'"));
+        throw new RedbTypeMigrationException(
+            structure.Id,
+            structure.Name,
+            structure.IdScheme,
+            await TryResolveSchemeNameAsync(structure.IdScheme),
+            $"{oldKeyName} key",
+            $"{newKeyName} key",
+            keys.Count,
+            $"{bad.Count} of {keys.Count} stored dictionary key(s) do not read as {newKeyType.Name}" +
+            $" ({shown}{(bad.Count > 5 ? ", ..." : "")}); keys are not converted.");
+    }
+
+    private static bool IsTicksType(long typeId) => typeId is RedbTypeIds.TimeSpan or RedbTypeIds.TimeOnly;
+
+    private static bool IsDateType(long typeId) =>
+        typeId is RedbTypeIds.DateTime or RedbTypeIds.DateTimeOffset or RedbTypeIds.DateOnly;
+
+    /// <summary>
+    /// A time span or a time of day (ticks in <c>_Long</c>) and a date have no common meaning: the engine conversion
+    /// between the long and the date column reads and writes Unix seconds, so it turned one hour into a date in the
+    /// year 3110 and a date into a few minutes, and reported success. With stored values such a change is refused
+    /// before the engine call, by the redb type ids; without values the type just changes. A plain long or int and a
+    /// date keep the conversion (Unix seconds), which a consumer may rely on.
+    /// </summary>
+    private async Task RefuseTicksDateChangeAsync(RedbStructure structure, long newTypeId, string newTypeName)
+    {
+        var oldTypeId = structure.IdType;
+        if (!(IsTicksType(oldTypeId) && IsDateType(newTypeId)) && !(IsDateType(oldTypeId) && IsTicksType(newTypeId)))
+            return;
+
+        var storedRows = await CountStructureValuesAsync(structure.Id);
+        if (storedRows == 0)
+            return;
+
+        var oldTypeName = await ResolveTypeNameByIdAsync(oldTypeId);
+        throw new RedbTypeMigrationException(
+            structure.Id,
+            structure.Name,
+            structure.IdScheme,
+            await TryResolveSchemeNameAsync(structure.IdScheme),
+            oldTypeName,
+            newTypeName,
+            (int)storedRows,
+            $"'{oldTypeName}' and '{newTypeName}' have no common meaning (a time span or a time of day is stored as " +
+            "ticks, a date as a date), so no conversion keeps the stored values.");
     }
 
     /// <summary>
@@ -1177,6 +1274,60 @@ public abstract partial class SchemeSyncProviderBase : ISchemeSyncProvider, ISch
         }
     }
 
+    /// <summary>
+    /// Refuses a Props class with a property that holds a collection directly inside a collection, a
+    /// multi-dimensional array, or a collection type outside <see cref="RedbUnsupportedCollectionException.SupportedTypes"/>
+    /// (<c>HashSet&lt;T&gt;</c>, <c>Queue&lt;T&gt;</c>, <c>SortedDictionary&lt;K, V&gt;</c>...), anywhere in the class tree
+    /// the sync walks (<see cref="SyncStructuresRecursively"/>). Called before the sync writes anything. Such a property
+    /// was stored as the name of its type, and the object could not be loaded. A <c>byte[]</c> element or
+    /// value is a single value; a collection inside a class element (<c>List&lt;Item&gt;</c> with a list in Item) is
+    /// stored and stays allowed.
+    /// </summary>
+    internal static void RefuseNestedCollections(Type propsType)
+    {
+        Walk(propsType, []);
+
+        static void Walk(Type type, HashSet<Type> visited)
+        {
+            if (!visited.Add(type))
+                return;
+            foreach (var property in type.GetProperties(BindingFlags.Public | BindingFlags.Instance).Where(p => !ShouldIgnoreProperty(p)))
+            {
+                var propertyType = property.PropertyType;
+                if (propertyType.IsArray && propertyType.GetArrayRank() > 1)
+                    throw new RedbNestedCollectionException(type, property.Name, propertyType);
+
+                var isDictionary = IsDictionaryType(propertyType);
+                var isArray = IsArrayType(propertyType) && propertyType != typeof(byte[]);
+                var baseType = isDictionary ? GetDictionaryKeyValueTypes(propertyType).ValueType
+                    : isArray ? GetArrayElementType(propertyType) : propertyType;
+                if ((isDictionary || isArray) && IsCollectionValue(baseType))
+                    throw new RedbNestedCollectionException(type, property.Name, propertyType);
+                if (!isDictionary && !isArray && IsCollectionValue(propertyType))
+                    throw new RedbUnsupportedCollectionException(type, property.Name, propertyType);
+
+                if (IsBusinessClass(baseType))
+                    Walk(baseType, visited);
+            }
+            visited.Remove(type);
+        }
+    }
+
+    /// <summary>
+    /// An element or dictionary value that is itself a collection: an array other than <c>byte[]</c>, a list, a
+    /// dictionary, or another framework collection. A class of the application that implements IEnumerable is a class
+    /// and is not counted.
+    /// </summary>
+    private static bool IsCollectionValue(Type type)
+    {
+        type = Nullable.GetUnderlyingType(type) ?? type;
+        if (type == typeof(string) || type == typeof(byte[]))
+            return false;
+        if (type.IsArray || IsArrayType(type) || IsDictionaryType(type))
+            return true;
+        return typeof(System.Collections.IEnumerable).IsAssignableFrom(type) && !IsBusinessClass(type);
+    }
+
     private static bool ShouldIgnoreProperty(PropertyInfo property)
     {
         // Only RedbIgnore affects DB schema. JsonIgnore is for JSON serialization (frontend).
@@ -1281,7 +1432,6 @@ public abstract partial class SchemeSyncProviderBase : ISchemeSyncProvider, ISch
                 return cachedScheme;
             
             Cache.InvalidateScheme(schemeId);
-            InvalidateStructureTreeCache(schemeId);
         }
         
         var scheme = await Context.QueryFirstOrDefaultAsync<RedbScheme>(Sql.Schemes_SelectById(), new object[] { schemeId }, cancellationToken);
@@ -1315,7 +1465,6 @@ public abstract partial class SchemeSyncProviderBase : ISchemeSyncProvider, ISch
                 return cachedScheme;
 
             Cache.InvalidateScheme(schemeId);
-            InvalidateStructureTreeCache(schemeId);
         }
 
         var scheme = Context.QueryFirstOrDefault<RedbScheme>(Sql.Schemes_SelectById(), schemeId);
@@ -1679,7 +1828,7 @@ public abstract partial class SchemeSyncProviderBase : ISchemeSyncProvider, ISch
 
     public async Task<List<StructureTreeNode>> GetStructureTreeAsync(long schemeId, CancellationToken cancellationToken = default)
     {
-        if (StructureTreeCache.TryGetValue((TreeCacheDomain, schemeId), out var cachedTree))
+        if (Cache.GetStructureTree(schemeId) is { } cachedTree)
             return cachedTree;
         
         var scheme = await GetSchemeByIdAsync(schemeId);
@@ -1687,16 +1836,14 @@ public abstract partial class SchemeSyncProviderBase : ISchemeSyncProvider, ISch
             return [];
         
         var tree = StructureTreeBuilder.BuildFromFlat(scheme.Structures.ToList());
-        StructureTreeCache.TryAdd((TreeCacheDomain, schemeId), tree);
+        Cache.CacheStructureTree(schemeId, tree);
         
         return tree;
     }
     
     public async Task<List<StructureTreeNode>> GetSubtreeAsync(long schemeId, long? parentStructureId, CancellationToken cancellationToken = default)
     {
-        var cacheKey = (TreeCacheDomain, schemeId, parentStructureId);
-        
-        if (SubtreeCache.TryGetValue(cacheKey, out var cachedSubtree))
+        if (Cache.GetSubtree(schemeId, parentStructureId) is { } cachedSubtree)
             return cachedSubtree;
         
         var fullTree = await GetStructureTreeAsync(schemeId);
@@ -1713,7 +1860,7 @@ public abstract partial class SchemeSyncProviderBase : ISchemeSyncProvider, ISch
             subtree = parentNode?.Children ?? [];
         }
         
-        SubtreeCache.TryAdd(cacheKey, subtree);
+        Cache.CacheSubtree(schemeId, parentStructureId, subtree);
         return subtree;
     }
     
@@ -1748,21 +1895,11 @@ public abstract partial class SchemeSyncProviderBase : ISchemeSyncProvider, ISch
         return StructureTreeBuilder.DiagnoseTree(tree, typeof(TProps));
     }
     
-    public void InvalidateStructureTreeCache(long schemeId)
-    {
-        StructureTreeCache.TryRemove((TreeCacheDomain, schemeId), out _);
-
-        var keysToRemove = SubtreeCache.Keys.Where(k => k.Domain == TreeCacheDomain && k.SchemeId == schemeId).ToList();
-        foreach (var key in keysToRemove)
-        {
-            SubtreeCache.TryRemove(key, out _);
-        }
-    }
+    public void InvalidateStructureTreeCache(long schemeId) => Cache.InvalidateStructureTrees(schemeId);
     
     public (int TreesCount, int SubtreesCount, long MemoryEstimate) GetStructureTreeCacheStats()
     {
-        var treesCount = StructureTreeCache.Count;
-        var subtreesCount = SubtreeCache.Count;
+        var (treesCount, subtreesCount) = Cache.StructureTreeCounts();
         var memoryEstimate = treesCount * 1024 + subtreesCount * 200;
         
         return (treesCount, subtreesCount, memoryEstimate);

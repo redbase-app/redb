@@ -20,6 +20,13 @@ public sealed class ExportHeader
     public DateTime ExportedAt { get; init; } = DateTime.UtcNow;
 
     /// <summary>
+    /// Schema version of the source database the export checked before reading it: the redb module version on
+    /// PostgreSQL and SQL Server (e.g. <c>"0.7.33"</c>), the file schema version on SQLite (e.g. <c>"17"</c>).
+    /// <c>null</c> in a file written by an earlier version, which did not record it; the import does not require it.
+    /// </summary>
+    public string? SourceSchema { get; init; }
+
+    /// <summary>
     /// Scheme identifiers that were exported.
     /// An empty array means all schemes were included.
     /// </summary>

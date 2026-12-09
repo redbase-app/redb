@@ -28,8 +28,8 @@ public interface IRedbOptionsBuilderInfrastructure
     bool IsPro { get; set; }
     
     /// <summary>
-    /// License key for Pro features (JWT token).
-    /// Can also be set via REDB_PRO_LICENSE env var or redb.license file.
+    /// Kept for source compatibility. redb Pro needs no key: every Pro feature is on without one, and a value given here
+    /// unlocks nothing.
     /// </summary>
     string? LicenseKey { get; set; }
     
@@ -67,10 +67,10 @@ public class RedbOptionsBuilder : IRedbOptionsBuilderInfrastructure
     }
     
     /// <summary>
-    /// Set Pro license key (JWT token).
-    /// If not set, license is searched in REDB_PRO_LICENSE env var or redb.license file.
+    /// Kept for source compatibility. redb Pro needs no key: every Pro feature is on without one, and a value given here
+    /// unlocks nothing.
     /// </summary>
-    /// <param name="licenseKey">JWT license token</param>
+    /// <param name="licenseKey">Kept for source compatibility; unlocks nothing.</param>
     /// <returns>Builder for chaining</returns>
     public RedbOptionsBuilder WithLicense(string licenseKey)
     {

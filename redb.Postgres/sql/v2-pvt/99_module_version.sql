@@ -229,6 +229,8 @@ BEGIN
     --          00_module_init.sql. (0.7.15 was a development build of the same, without the INCLUDE.)
     -- 0.7.17 - pvt_build_order_conditions: a DISTINCT ON key takes the direction of its p_order entry instead of
     --          ASC (OrderByDescending(k).DistinctBy(k) came back ascending), and that entry is not repeated.
+    -- 0.7.34 - mark_for_deletion (30_soft_delete.sql): trash containers under an object of the deleted subtree move to
+    --          the root, so each is still scanned and purged on its own instead of being cascaded away with it.
     -- 0.7.33 - IX__values__array_parent_id is dropped where IX__values__array_parent_index (or another plain btree led by
     --          _array_parent_id) exists (00_module_init.sql). No function changed.
     -- 0.7.32 - _schemes._version (00_module_init.sql): the version of the Props class last synchronised; the sync deletes
@@ -269,7 +271,7 @@ BEGIN
     --          COUNT(*) with a filter, elements reached from the ids of the filtered objects, element fields joined
     --          by _array_parent_id alone with _array_parent_id IS NOT NULL; every form it cannot answer raises
     --          instead of joining a field to the wrong row (2026-11-02).
-    RETURN '0.7.33';
+    RETURN '0.7.34';
 END;
 $BODY$;
 

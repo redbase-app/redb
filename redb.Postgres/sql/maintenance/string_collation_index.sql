@@ -46,8 +46,9 @@
 
 CREATE EXTENSION IF NOT EXISTS pg_trgm;
 
--- The name start-up uses as well: IX__values__String_pattern_<collation lowercased, other characters as _>.
-SELECT 'IX__values__String_pattern_' || regexp_replace(lower(:'collation'), '[^a-z0-9]', '_', 'g') AS ix_name \gset
+-- The name start-up uses as well: IX__values__String_pattern_<collation lowercased, other characters as _>, cut to the
+-- 63 bytes PostgreSQL keeps of an identifier, so the INVALID look-up below compares the name the index really has.
+SELECT left('IX__values__String_pattern_' || regexp_replace(lower(:'collation'), '[^a-z0-9]', '_', 'g'), 63) AS ix_name \gset
 
 -- An interrupted CREATE INDEX CONCURRENTLY leaves an INVALID index, and IF NOT EXISTS would keep it.
 SELECT EXISTS (

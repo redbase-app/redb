@@ -19,12 +19,11 @@
 -- of an array of simple values. A func is COUNT, SUM, AVG, MIN or MAX; COUNT of '*' with a filter is
 -- the count of the elements that satisfy it.
 --
--- Shape (the same in the PostgreSQL module, the SQLite extension and the Pro builder;
--- docs/array-groupby/PLAN.md): the elements of the last array of the path are found by its
--- structure; with a condition they are reached from the ids of the objects that satisfy it; every
--- field is joined to its element (or to its class inside the element) by _array_parent_id with
--- "_array_parent_id IS NOT NULL", which lets SQL Server read the filtered covering index
--- IX__values__structure_parent_batch instead of scanning an index led by _array_parent_id.
+-- Shape (the same in the PostgreSQL module, the SQLite extension and the Pro builder): the elements of
+-- the last array of the path are found by its structure; with a condition they are reached from the ids
+-- of the objects that satisfy it; every field is joined to its element (or to its class inside the
+-- element) by _array_parent_id with "_array_parent_id IS NOT NULL", which lets SQL Server read the
+-- filtered covering index IX__values__structure_parent_batch instead of scanning an index led by _array_parent_id.
 --
 -- A scalar function cannot raise. Everything it cannot answer comes back as
 -- N'--error: <text>' and the provider throws with that text: a path that is not an array, a

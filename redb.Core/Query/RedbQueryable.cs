@@ -803,6 +803,8 @@ public class RedbQueryable<TProps> : IRedbQueryable<TProps>, IOrderedRedbQueryab
 where TField : struct
     {
         var fieldPath = ExtractFieldPath(selector);
+        if (Utils.TemporalDecoder.IsTemporal(typeof(TField)))
+            return await TemporalExtremeAsync<TField>(fieldPath, Aggregation.AggregateFunction.Min, cancellationToken);
 
         // Pass FilterExpression directly (Pro uses it, Free falls back to facet-JSON)
         var result = await ExecuteAggregateCoreAsync(fieldPath, Aggregation.AggregateFunction.Min, cancellationToken);
@@ -815,12 +817,51 @@ where TField : struct
         where TField : struct
     {
         var fieldPath = ExtractFieldPath(selector);
+        if (Utils.TemporalDecoder.IsTemporal(typeof(TField)))
+            return await TemporalExtremeAsync<TField>(fieldPath, Aggregation.AggregateFunction.Max, cancellationToken);
 
         // Pass FilterExpression directly (Pro uses it, Free falls back to facet-JSON)
         var result = await ExecuteAggregateCoreAsync(fieldPath, Aggregation.AggregateFunction.Max, cancellationToken);
 
         if (result == null) return null;
         return (TField)Utils.TemporalDecoder.ChangeType(result.Value, typeof(TField));
+    }
+
+    /// <summary>
+    /// Min or Max over a DateTime, DateTimeOffset or DateOnly field. The single-aggregate seam returns a decimal, which a
+    /// date column (timestamptz on PostgreSQL, datetimeoffset on SQL Server) cannot be read into; the batch seam returns
+    /// the raw value: an ISO string from the JSON of PostgreSQL and SQL Server, a number on SQLite (Julian day).
+    /// </summary>
+    private async Task<TField?> TemporalExtremeAsync<TField>(
+        string fieldPath, Aggregation.AggregateFunction function, CancellationToken cancellationToken)
+        where TField : struct
+    {
+        var request = new Aggregation.AggregateRequest { FieldPath = fieldPath, Function = function, Alias = "value" };
+        var batch = await ExecuteAggregateBatchCoreAsync(new[] { request }, cancellationToken);
+        if (!batch.Values.TryGetValue("value", out var raw) || raw is null) return null;
+        return (TField)ConvertTemporalExtreme(raw, typeof(TField));
+    }
+
+    /// <summary>
+    /// A raw Min or Max of a date field as <paramref name="target"/>. A DateTime is the stored UTC clock reading, as the
+    /// object read returns it (<see cref="redb.Core.Utils.DateTimeConverter.DenormalizeFromStorage"/>); a DateOnly is its
+    /// date. A number goes to the provider's decoder (SQLite).
+    /// </summary>
+    private static object ConvertTemporalExtreme(object raw, Type target)
+    {
+        if (raw.GetType() == target && target != typeof(DateTime)) return raw;
+        DateTimeOffset? instant = raw switch
+        {
+            DateTimeOffset dto => dto,
+            DateTime dt => new DateTimeOffset(DateTime.SpecifyKind(dt, DateTimeKind.Utc)),
+            string s when DateTimeOffset.TryParse(s, System.Globalization.CultureInfo.InvariantCulture,
+                System.Globalization.DateTimeStyles.AssumeUniversal, out var parsed) => parsed,
+            _ => null
+        };
+        if (instant is null) return Utils.TemporalDecoder.ChangeType(raw, target);
+        if (target == typeof(DateTimeOffset)) return instant.Value;
+        var utc = redb.Core.Utils.DateTimeConverter.DenormalizeFromStorage(instant.Value);
+        return target == typeof(DateOnly) ? DateOnly.FromDateTime(utc) : utc;
     }
 
     // ===== AGGREGATIONS FOR BASE FIELDS =====

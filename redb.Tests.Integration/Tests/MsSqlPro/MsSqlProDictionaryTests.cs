@@ -7,4 +7,6 @@ namespace redb.Tests.Integration.Tests.MsSqlPro;
 public class MsSqlProDictionaryTests : DictionaryTestsBase
 {
     public MsSqlProDictionaryTests(MsSqlProFixture fixture) : base(fixture.Redb) { }
+
+    protected override int? DictionaryKeyBound => 430;
 }

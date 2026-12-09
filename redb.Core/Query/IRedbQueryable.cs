@@ -169,7 +169,8 @@ public interface IRedbQueryable<TProps> where TProps : class, new()
     /// <summary>
     /// V4 (LAZY Л2): per-query override of the lazy-references option. true = references whose
     /// structures carry the `virtual` marker come back as stubs; false = full objects, whatever
-    /// the global option says.
+    /// the global option says. With the Pro packages the override has no effect: the query loads
+    /// references by the global <c>RedbServiceConfiguration.EnableLazyReferences</c>.
     /// </summary>
     IRedbQueryable<TProps> WithLazyReferences(bool enabled = true);
     

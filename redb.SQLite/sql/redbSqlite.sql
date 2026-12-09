@@ -3,16 +3,18 @@
 -- Target: SQLite 3.44.0+ (Microsoft.Data.Sqlite).
 -- Contains schema ONLY (tables + indexes + identity). The PL/pgSQL functions
 -- and views from the PG file are NOT here — for SQLite they live in the native
--- C extension (Free) or in C# (Pro). See redb.SQLite/doc/C_EXTENSION.md.
+-- C extension (Free) or in C# (Pro).
 -- ----------------------------------------------------------------------------
 -- Type mapping: bigint->INTEGER, text/varchar->TEXT, boolean->INTEGER(0/1),
 --   uuid->TEXT, bytea->BLOB, float->REAL, timestamptz->TEXT(ISO-8601),
 --   NUMERIC(38,18)->TEXT (exact; configurable to REAL for speed).
 -- NOTE: PRAGMA foreign_keys=ON must be set per-connection (in C#); it is not
---   persistent. WAL is persistent and set once below.
+--   persistent. WAL is set by every connection of the service (SqliteDataSource);
+--   by hand, run PRAGMA journal_mode = WAL; on its own before this script.
+-- The script holds no top-level statement that returns rows: after such a statement
+--   Microsoft.Data.Sqlite does not report the error of a later statement of the same
+--   command, and a failed creation looked like a successful one.
 -- ============================================================================
-
-PRAGMA journal_mode = WAL;
 
 -- ============================================================================
 -- ID generation. SQLite has no sequences; we use a native AUTOINCREMENT table.
@@ -371,7 +373,7 @@ CREATE TABLE _functions(
 -- redb_migrations.sql never reached this provider and the table was missing entirely —
 -- MigrationExecutor's very first statement (the idempotency probe in
 -- ProSqliteDialect.Migration_SelectExisting) failed with "no such table: _migrations",
--- making Pro data migrations unusable on SQLite. See docs/SQLITE_PARITY_PLAN.md §1.
+-- making Pro data migrations unusable on SQLite.
 CREATE TABLE _migrations(
     _id              INTEGER NOT NULL PRIMARY KEY,
     _migration_id    TEXT    NOT NULL,   -- "OrderProps_TotalPrice_v1"
@@ -473,6 +475,20 @@ CREATE INDEX IF NOT EXISTS "IX__values__array_key"          ON _values (_id_stru
 CREATE UNIQUE INDEX IF NOT EXISTS "UIX__values__structure_unique"
     ON _values (_id_structure, _unique)
     WHERE _unique IS NOT NULL;
+
+-- One value per place, as on PostgreSQL and SQL Server: a root field once per object, the base row of a nested
+-- collection once per parent, an element once per position or key. Missing here before 4.8.1; an existing file is told
+-- by the index check at start-up, and RepairBaseIndexesAsync ('redb indexes repair') builds them after looking for
+-- duplicate rows. NULLs are distinct in a SQLite unique index, as in a PostgreSQL one.
+CREATE UNIQUE INDEX IF NOT EXISTS "UIX__values__structure_object"
+    ON _values (_id_structure, _id_object)
+    WHERE _array_index IS NULL AND _array_parent_id IS NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS "UIX__values__structure_object_parent"
+    ON _values (_id_structure, _id_object, _array_parent_id)
+    WHERE _array_index IS NULL AND _array_parent_id IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS "UIX__values__structure_object_array_index"
+    ON _values (_id_structure, _id_object, _array_parent_id, _array_index)
+    WHERE _array_index IS NOT NULL;
 
 CREATE INDEX IF NOT EXISTS "IX__list_items__id_list" ON _list_items (_id_list);
 CREATE INDEX IF NOT EXISTS "IX__list_items__objects" ON _list_items (_id_object);

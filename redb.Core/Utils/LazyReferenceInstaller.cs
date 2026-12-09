@@ -14,7 +14,7 @@ namespace redb.Core.Utils;
 /// which would trigger loading), mirrors the shape of <c>CacheNestedObjects</c>, and tracks visited instances against
 /// cycles.
 /// <para>
-/// Owner decision 2026-09-15 (plan docs/V4/PROPS_CACHE_PROD_AND_TAILS_PLAN.md §4.1): a data object owns no connection. A
+/// A data object owns no connection. A
 /// loader bound to one scope is never installed on a stub: the stub gets the scope-free loader of that loader's database,
 /// which loads on the scope current for the reader, else on the materializing scope (the origin) while it lives. List items
 /// are bound the same way. A cache marks its graph shared: its stubs and items lose the origin and load on the reader's

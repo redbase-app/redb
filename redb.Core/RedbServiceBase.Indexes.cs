@@ -88,9 +88,20 @@ public abstract partial class RedbServiceBase
             }
 
             var built = new List<string>();
+            var blocked = new List<RedbIndexFinding>();
+            var duplicates = new List<RedbIndexDuplicate>();
             foreach (var finding in todo)
             {
                 cancellationToken.ThrowIfCancellationRequested();
+                var found = await FindValueIndexDuplicatesAsync(finding.Expected, cancellationToken);
+                if (found.Count > 0)
+                {
+                    _logger?.LogWarning("Index {Index} not built: {Count} places hold more than one row, first {First}.",
+                        finding.Name, found.Count, found[0]);
+                    blocked.Add(finding);
+                    duplicates.AddRange(found);
+                    continue;
+                }
                 if (finding.State == RedbIndexState.Invalid)
                     await ExecuteIndexDdlAsync(IndexDropStatement(finding.Expected), cancellationToken);
                 var statement = IndexBuildStatement(finding.Expected, online: !allowOffline || await CanBuildOnlineAsync(cancellationToken));
@@ -98,8 +109,33 @@ public abstract partial class RedbServiceBase
                 await ExecuteIndexDdlAsync(statement, cancellationToken);
                 built.Add(finding.Name);
             }
-            return new RedbIndexRepairResult(built, differs, Array.Empty<string>(), null);
+            if (blocked.Count == 0)
+                return new RedbIndexRepairResult(built, differs, Array.Empty<string>(), null);
+            var reason = $"Some places in _values hold more than one row where a unique index allows one, so "
+                         + $"{string.Join(", ", blocked.Select(f => f.Name))} not built; nothing was deleted. Duplicates lists the places.";
+            return new RedbIndexRepairResult(built, blocked.Concat(differs).ToList(), Array.Empty<string>(), reason, duplicates);
         }
+    }
+
+    /// <summary>
+    /// The places a unique index of <c>_values</c> keyed on the object and the structure would refuse: read through
+    /// <see cref="Query.ISqlDialect.Schema_SelectValueIndexDuplicates"/> with the index's own key and filter. Empty for
+    /// any other index and where the provider does not look.
+    /// </summary>
+    private async Task<IReadOnlyList<RedbIndexDuplicate>> FindValueIndexDuplicatesAsync(RedbExpectedIndex index,
+        CancellationToken cancellationToken)
+    {
+        if (!index.IsUnique || !string.Equals(index.Table, "_values", StringComparison.OrdinalIgnoreCase)
+            || !index.KeyColumns.Contains("_id_object", StringComparer.OrdinalIgnoreCase)
+            || !index.KeyColumns.Contains("_id_structure", StringComparer.OrdinalIgnoreCase))
+            return Array.Empty<RedbIndexDuplicate>();
+        var where = index.CreateSql.LastIndexOf(" WHERE ", StringComparison.OrdinalIgnoreCase);
+        var predicate = where < 0 ? null : index.CreateSql[(where + " WHERE ".Length)..];
+        var sql = SqlDialect.Schema_SelectValueIndexDuplicates(index.KeyColumns, predicate);
+        if (string.IsNullOrEmpty(sql))
+            return Array.Empty<RedbIndexDuplicate>();
+        var rows = await _context.QueryAsync<DuplicateRow>(sql, Array.Empty<object>(), cancellationToken);
+        return rows.Select(r => new RedbIndexDuplicate(index.Name, r.ObjectId, r.StructureId, r.Rows)).ToList();
     }
 
     /// <summary>
@@ -158,5 +194,12 @@ public abstract partial class RedbServiceBase
         public string? KeyColumnsCsv { get; set; }
         public string? IncludedColumnsCsv { get; set; }
         public bool IsValid { get; set; } = true;
+    }
+
+    private sealed class DuplicateRow
+    {
+        public long ObjectId { get; set; }
+        public long StructureId { get; set; }
+        public long Rows { get; set; }
     }
 }

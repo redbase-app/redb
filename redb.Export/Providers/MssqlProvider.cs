@@ -74,6 +74,7 @@ public sealed class MssqlProvider : IDataProvider, IParallelImportProvider
             "_permissions",
             "_functions",
             "_dependencies",
+            "_migrations",
             "_structures",
             "_schemes",
             "_users_roles",

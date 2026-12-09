@@ -24,6 +24,9 @@ public class BcryptPasswordHasher : IPasswordHasher
         _workFactor = workFactor;
     }
 
+    /// <summary>The BCrypt work factor of the hashes this instance writes.</summary>
+    internal int WorkFactor => _workFactor;
+
     /// <inheritdoc />
     public string HashPassword(string password)
     {

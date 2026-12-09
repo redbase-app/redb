@@ -65,7 +65,7 @@ public static class MsSqlOptionsExtensions
         if (!string.IsNullOrEmpty(config.ConnectionString))
         {
             services.AddScoped<IRedbContext>(_ => 
-                new SqlRedbContext(config.ConnectionString, config.EnableLazyReferences));
+                new SqlRedbContext(config.ConnectionString, config.EnableLazyReferences) { BulkInsertTimeout = config.BulkInsertTimeout });
         }
         
         // Security

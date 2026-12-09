@@ -3,6 +3,100 @@
 What to check and change when moving to a new version. Each section lists the changes that need action;
 [CHANGELOG.md](CHANGELOG.md) has the full list of what changed.
 
+## 4.8.1
+
+### Object hashes of some values change; re-save subtree unique keys
+
+The object hash no longer lets two different values share it. The hash changes for an object whose values hold:
+
+- a string with `|` (any string property, also `Name`, `Note`, `ValueString`, `ValueUnique` of the object), or with `,`
+  inside a collection element or a dictionary entry, or with `=` inside a dictionary key;
+- an empty string in a property or a collection element, or the string `"null"` in a collection element or a dictionary
+  value;
+- a dictionary whose key is a tuple or a class.
+
+Every other object keeps its hash. Nothing needs doing for the hash itself: an object with a changed hash is rewritten
+once on its next save. Nodes of the old and the new version can run side by side: each rewrites such an object once
+more when it saves it after the other did, and a node of the old version keeps the old defect until it is replaced.
+
+One case needs action. A `[RedbUnique]` key on a class, collection or dictionary property is the hash of its content.
+Until an object with such content is saved again, its stored key is the old one: `GetByUniqueAsync` with that content
+does not find it, and a new object with the same content is not rejected. Load and save these objects once after the
+upgrade.
+
+### SQLite: run the index repair once after the upgrade
+
+A SQLite file created before this version lacks the three unique indexes that keep one value per place
+(`UIX__values__structure_object`, `UIX__values__structure_object_parent`, `UIX__values__structure_object_array_index`);
+PostgreSQL and SQL Server always had them. Start-up does not build them; it logs one Warning naming them. Run
+`redb indexes repair` or `RepairBaseIndexesAsync()` once. Before it builds one of them, the repair looks for places that
+already hold more than one row: such an index is left unbuilt, the places (object, structure, row count) are listed in
+the output and in `RedbIndexRepairResult.Duplicates`, and nothing is deleted.
+
+A save through redb never writes such rows; they come from direct SQL against the file or from an import of a file that
+already carried them. To see the rows of one listed place (put in its object and structure):
+
+```sql
+SELECT _id, _array_parent_id, _array_index, _String, _Long, _Guid, _Double, _DateTimeOffset, _Boolean, _Numeric,
+       _ListItem, _Object
+FROM _values
+WHERE _id_object = <object> AND _id_structure = <structure>
+ORDER BY _array_parent_id, _array_index, _id;
+```
+
+Decide which row is right, delete the other by its `_id`, and run the repair again.
+
+### Dictionary keys that hold a ValueTuple
+
+A value tuple (`(int, string)` and the like) inside a dictionary key was stored empty, as `{}`. That hit a tuple key of
+eight or more fields, which keeps the fields after the seventh in a nested tuple, and any value tuple inside a key: a
+field of a tuple key (`((1, 2), 3)`), an item of a `Tuple<>`, a property of a key class. Such a key is now stored whole.
+A key with no value tuple inside it, a tuple key of up to seven plain fields included, keeps the stored text it had.
+
+- A key stored before the upgrade still reads, as before, with the lost parts at their defaults. They cannot be restored
+  from the database; two keys that differed only there got the same stored key.
+- A save writes the key the object holds in full. An entry stored under the old text is written once more under its
+  full key when its object is saved. If the object was loaded from the database, its keys are the ones read back, with
+  the defaults; set the real keys from your own source before saving, if you have one.
+- The stored key is longer by the parts that were lost. On SQL Server a key over 430 characters is refused before the
+  save writes.
+- A `[RedbUnique]` key over such a dictionary is the hash of the stored key text: load and save these objects once, as
+  described above for the other hash changes.
+
+### Collections redb does not store are refused
+
+redb stores a collection property declared as `T[]`, `List<T>`, `IList<T>`, `ICollection<T>`, `IEnumerable<T>`,
+`Dictionary<TKey, TValue>` or `IDictionary<TKey, TValue>`, with a single value or a class as the element. Two other
+shapes now stop the scheme sync, at any depth of the class, with an exception that names the class, the property and
+its type:
+
+- a collection directly inside a collection (`List<List<T>>`, `T[][]`, `List<T[]>`, `List<Dictionary<K, V>>`,
+  `Dictionary<K, V>[]`, `Dictionary<K, List<V>>`, `Dictionary<K, Dictionary<K2, V>>`) or a multi-dimensional array
+  (`T[,]`): `RedbNestedCollectionException`;
+- any other collection type (`HashSet<T>`, `ISet<T>`, `ObservableCollection<T>`, `Queue<T>`, `Stack<T>`,
+  `IReadOnlyList<T>`, `IReadOnlyCollection<T>`, `SortedDictionary<K, V>`, `IReadOnlyDictionary<K, V>` and the like):
+  `RedbUnsupportedCollectionException`, whose text lists the supported types.
+
+The sync at start runs for every `[RedbScheme]` class, so an application with such a property does not start until the
+class is changed. A save against a scheme synced by an earlier version refuses the same way before it writes.
+
+Such a property was never stored: the value (or each inner collection) was written as the name of its type (a `T[,]`
+as a flat list of its cells), and an object holding one could not be loaded. The content is not in the database and
+cannot be recovered from it. A property of such a type that was always null stored nothing and loaded; it is refused
+too.
+
+What to do:
+
+- Declare a supported type: `List<T>` for a set, a queue or a stack, `Dictionary<TKey, TValue>` for a sorted or
+  read-only dictionary (sort or wrap it in your code after the load).
+- Wrap an inner collection in a class: `List<Group>` with `class Group { List<T> Items { get; set; } }`, a dictionary
+  of such a class instead of a dictionary of lists, a list of rows instead of `T[,]`. A collection inside a class
+  element is stored and loaded as before. `List<byte[]>` and `Dictionary<K, byte[]>` are single values per element
+  and are not refused.
+- Give the new shape a new property name, remove the old property and raise `RedbScheme.Version`. The sync then
+  deletes the old structure with its rows (they hold only type names), and the objects that held it load again.
+- Fill the new property from your own source, if you have one.
+
 ## 4.8.0
 
 ### Scheme versions: removing a field or changing a type needs RedbScheme.Version

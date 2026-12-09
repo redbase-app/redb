@@ -9,8 +9,7 @@ using redb.Tests.Integration.Models;
 namespace redb.Tests.Integration.Tests.Base;
 
 /// <summary>
-/// A load returns what it was asked for (plan docs/V4/PROPS_CACHE_PROD_AND_TAILS_PLAN.md §11, found while listing the
-/// materialization roads for §4.1): the Props depth a query names, the unique key of an object served as a tree node,
+/// A load returns what it was asked for: the Props depth a query names, the unique key of an object served as a tree node,
 /// and the Props of a reference that carries no hash while the props cache is on.
 /// </summary>
 public abstract class MaterializationFidelityTestsBase

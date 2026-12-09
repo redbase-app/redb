@@ -24,6 +24,8 @@
   <ItemGroup>
     <!-- The Pro provider reads several result sets of one batch through the connection's internal batch method. -->
     <InternalsVisibleTo Include="redb.MSSql.Pro, PublicKey=$(RedbProPublicKey)" />
+    <!-- The unit tests check that the bulk load takes the configured timeout (Data/SqlBulkOperations.cs). -->
+    <InternalsVisibleTo Include="redb.Tests.Integration" />
   </ItemGroup>
 
   <ItemGroup>

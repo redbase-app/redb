@@ -217,7 +217,7 @@ CREATE TABLE _list_items(
     CONSTRAINT FK__list_items__objects FOREIGN KEY (_id_object) REFERENCES _objects (_id) ON DELETE SET NULL
 );
 
--- PostgreSQL 15+: UNIQUE с учетом NULL (NULL = NULL)
+-- NULLS NOT DISTINCT needs PostgreSQL 15, the lowest supported server: one NULL value per list.
 CREATE UNIQUE INDEX IX__list_items_unique ON _list_items (_id_list, _value) NULLS NOT DISTINCT;
 
 CREATE TABLE _values(
@@ -453,7 +453,8 @@ WHERE _array_parent_id IS NOT NULL;
 -- Eliminates: Seq Scan on _structures s (Filter: (_name)::text = 'Auction.Baskets')
 -- Cost reduction: 6.10 → 4.29 (-30%)
 -- One root field name once per scheme. IX__structures counts two NULL parents as distinct, so it does not hold
--- for root structures; PostgreSQL 14 has no NULLS NOT DISTINCT, hence a partial index. Existing databases get it
+-- for root structures; the index is partial because it was written for PostgreSQL 14, which has no NULLS NOT
+-- DISTINCT (15 is the lowest supported server now). Existing databases get it
 -- from RootStructureKey (redb.Core) at the next module upgrade.
 CREATE UNIQUE INDEX IF NOT EXISTS "UX__structures__root" ON _structures (_id_scheme, _name) WHERE _id_parent IS NULL;
 

@@ -16,6 +16,7 @@ namespace redb.Export.Models;
 [JsonDerivedType(typeof(ListItemRecord), "list_item")]
 [JsonDerivedType(typeof(SchemeRecord), "scheme")]
 [JsonDerivedType(typeof(StructureRecord), "structure")]
+[JsonDerivedType(typeof(MigrationRecord), "migration")]
 [JsonDerivedType(typeof(ObjectRecord), "object")]
 [JsonDerivedType(typeof(PermissionRecord), "permission")]
 [JsonDerivedType(typeof(ValueRecord), "value")]
@@ -273,6 +274,53 @@ public sealed class StructureRecord : ExportRecord
 
     /// <summary>Editor hint for UI generation.</summary>
     public string? DefaultEditor { get; init; }
+}
+
+/// <summary>
+/// Represents a row from the <c>_migrations</c> table: one data migration applied to a scheme (redb Pro). The rows
+/// tell a later migration run what the data already has, so an imported database does not get a migration twice.
+/// Written after the structures; a database that never ran a migration writes none.
+/// </summary>
+public sealed class MigrationRecord : ExportRecord
+{
+    /// <summary>Primary key.</summary>
+    public long Id { get; init; }
+
+    /// <summary>Identifier of the migration within its scheme (e.g. <c>"OrderProps_TotalPrice_v1"</c>).</summary>
+    public string MigrationId { get; init; } = "";
+
+    /// <summary>Scheme the migration was applied to.</summary>
+    public long SchemeId { get; init; }
+
+    /// <summary>Structure the migration changed; <c>null</c> for the whole scheme.</summary>
+    public long? StructureId { get; init; }
+
+    /// <summary>Name of the property the migration changed.</summary>
+    public string? PropertyName { get; init; }
+
+    /// <summary>Hash of the migration's expression, used to detect a changed migration.</summary>
+    public string? ExpressionHash { get; init; }
+
+    /// <summary>Kind of migration (e.g. <c>"ComputedFrom"</c>, <c>"Transform"</c>).</summary>
+    public string MigrationType { get; init; } = "";
+
+    /// <summary>When the migration was applied.</summary>
+    public DateTimeOffset AppliedAt { get; init; }
+
+    /// <summary>Who applied the migration.</summary>
+    public string? AppliedBy { get; init; }
+
+    /// <summary>The statement the migration ran, kept for audit.</summary>
+    public string? SqlExecuted { get; init; }
+
+    /// <summary>Rows the migration changed.</summary>
+    public long? AffectedRows { get; init; }
+
+    /// <summary>How long the migration ran, in milliseconds.</summary>
+    public long? DurationMs { get; init; }
+
+    /// <summary>Whether the row records a dry run, which changed nothing.</summary>
+    public bool DryRun { get; init; }
 }
 
 /// <summary>

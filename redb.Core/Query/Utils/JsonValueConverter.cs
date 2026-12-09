@@ -19,7 +19,11 @@ public static class JsonValueConverter
             return null;
         
         var underlyingType = Nullable.GetUnderlyingType(targetType) ?? targetType;
-        
+
+        // A whole collection: the key of a grouping, a sort or a distinct over it is the collection as JSON text.
+        if (CollectionShape(underlyingType) is { } shape)
+            return ConvertCollection(elem, underlyingType, shape);
+
         return underlyingType switch
         {
             // Strings — accept any scalar JSON kind, stringify Number/Bool fallbacks
@@ -75,6 +79,62 @@ public static class JsonValueConverter
             // Fallback
             _ => elem.GetRawText()
         };
+    }
+
+    /// <summary>
+    /// The element type of a list (<c>T[]</c>, <c>List&lt;T&gt;</c> or an interface <c>List&lt;T&gt;</c> implements) or the
+    /// key and value types of a dictionary (<c>Dictionary&lt;K,V&gt;</c> or an interface it implements); null for anything
+    /// else, text and bytes included.
+    /// </summary>
+    private static (Type? Element, Type? Key, Type? Value)? CollectionShape(Type type)
+    {
+        if (type == typeof(string) || type == typeof(byte[]))
+            return null;
+        if (type.IsArray)
+            return type.GetArrayRank() == 1 ? (type.GetElementType(), null, null) : null;
+        if (!type.IsGenericType)
+            return null;
+        var args = type.GetGenericArguments();
+        if (args.Length == 2 && type.IsAssignableFrom(typeof(Dictionary<,>).MakeGenericType(args)))
+            return (null, args[0], args[1]);
+        if (args.Length == 1 && type.IsAssignableFrom(typeof(List<>).MakeGenericType(args)))
+            return (args[0], null, null);
+        return null;
+    }
+
+    /// <summary>
+    /// The collection a whole-collection key holds: a JSON array (a list, its elements in index order) or a JSON object
+    /// (a dictionary, its entries), given as JSON text or as the JSON itself. Each element, key and value is converted
+    /// as a scalar of its type.
+    /// </summary>
+    private static object ConvertCollection(JsonElement elem, Type type, (Type? Element, Type? Key, Type? Value) shape)
+    {
+        using var parsed = elem.ValueKind == JsonValueKind.String ? JsonDocument.Parse(elem.GetString()!) : null;
+        var json = parsed?.RootElement ?? elem;
+
+        if (shape.Key != null)
+        {
+            if (json.ValueKind != JsonValueKind.Object)
+                throw new InvalidOperationException($"A key of type {type.Name} needs a JSON object, got {json.ValueKind}.");
+            var dictionary = (System.Collections.IDictionary)Activator.CreateInstance(typeof(Dictionary<,>).MakeGenericType(shape.Key, shape.Value!))!;
+            foreach (var entry in json.EnumerateObject())
+            {
+                using var key = JsonDocument.Parse(JsonSerializer.Serialize(entry.Name));
+                dictionary.Add(Convert(key.RootElement, shape.Key)!, Convert(entry.Value, shape.Value!));
+            }
+            return dictionary;
+        }
+
+        if (json.ValueKind != JsonValueKind.Array)
+            throw new InvalidOperationException($"A key of type {type.Name} needs a JSON array, got {json.ValueKind}.");
+        var list = (System.Collections.IList)Activator.CreateInstance(typeof(List<>).MakeGenericType(shape.Element!))!;
+        foreach (var item in json.EnumerateArray())
+            list.Add(Convert(item, shape.Element!));
+        if (!type.IsArray)
+            return list;
+        var array = Array.CreateInstance(shape.Element!, list.Count);
+        list.CopyTo(array, 0);
+        return array;
     }
 
     /// <summary>

@@ -23,6 +23,20 @@ public class SqlBulkOperations : IBulkOperations
         _db = db ?? throw new ArgumentNullException(nameof(db));
     }
 
+    /// <summary>The timeout of one SqlBulkCopy, read at each load; the context hands its BulkInsertTimeout in.</summary>
+    internal Func<TimeSpan?> TimeoutSource { get; init; } = static () => null;
+
+    /// <summary>
+    /// Sets <see cref="SqlBulkCopy.BulkCopyTimeout"/> from the configured timeout, rounded up to whole seconds
+    /// (<see cref="TimeSpan.Zero"/> is the driver's "no limit"); <c>null</c> keeps the driver's 30 seconds, which the
+    /// connection string's Command Timeout does not reach.
+    /// </summary>
+    internal static void ApplyTimeout(SqlBulkCopy bulkCopy, TimeSpan? timeout)
+    {
+        if (timeout is { } value)
+            bulkCopy.BulkCopyTimeout = (int)Math.Min(int.MaxValue, Math.Ceiling(value.TotalSeconds));
+    }
+
     /// <summary>
     /// Up to this many rows an insert runs as parameterized multi-row INSERT statements, above it through SqlBulkCopy.
     /// <para>
@@ -75,6 +89,7 @@ public class SqlBulkOperations : IBulkOperations
                 DestinationTableName = "_objects",
                 BatchSize = 5000
             };
+            ApplyTimeout(bulkCopy, TimeoutSource());
             
             MapObjectColumns(bulkCopy);
             var dataTable = CreateObjectsDataTable(objectsList);
@@ -114,6 +129,7 @@ public class SqlBulkOperations : IBulkOperations
                 DestinationTableName = "_values",
                 BatchSize = 10000
             };
+            ApplyTimeout(bulkCopy, TimeoutSource());
             
             MapValueColumns(bulkCopy);
             var dataTable = CreateValuesDataTable(valuesList);

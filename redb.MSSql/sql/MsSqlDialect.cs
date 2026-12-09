@@ -11,6 +11,9 @@ namespace redb.MSSql.Sql;
 public class MsSqlDialect : ISqlDialect
 {
     public string ProviderName => "MSSql";
+
+    /// <summary>_values._array_index is NVARCHAR(430): 3 bigints + 860 bytes stay under the 900-byte index key.</summary>
+    public int? DictionaryKeyMaxLength => 430;
     
     /// <summary>
     /// MSSQL pagination: OFFSET n ROWS FETCH NEXT m ROWS ONLY.
@@ -93,6 +96,16 @@ public class MsSqlDialect : ISqlDialect
     
     public string FormatDateTimeOffsetLiteral(DateTimeOffset dto)
         => $"'{dto.UtcDateTime:yyyy-MM-ddTHH:mm:ss.ffffffZ}'";
+
+    public string FormatBooleanLiteral(bool value)
+        => value ? "1" : "0";
+
+    // N: _String is nvarchar; a plain '...' is varchar and loses every character outside the code page.
+    public string FormatStringLiteral(string value)
+        => "N'" + value.Replace("'", "''") + "'";
+
+    public string FormatBinaryLiteral(byte[] value)
+        => "0x" + Convert.ToHexString(value);
     
     // ============================================================
     // === ROLES SQL ===
@@ -377,6 +390,9 @@ public class MsSqlDialect : ISqlDialect
     
     public string Users_UpdatePassword() =>
         "UPDATE _users SET _password = @p0 WHERE _id = @p1";
+
+    public string Users_UpdatePasswordIfUnchanged() =>
+        "UPDATE _users SET _password = @p0 WHERE _id = @p1 AND _password = @p2";
     
     public string Users_UpdateStatus() =>
         "UPDATE _users SET _enabled = @p0, _date_dismiss = @p1 WHERE _id = @p2";
@@ -948,7 +964,8 @@ public class MsSqlDialect : ISqlDialect
         "SELECT _id as Id FROM _objects WHERE _id IN (SELECT CAST(value AS BIGINT) FROM STRING_SPLIT(@p0, ','))";
 
     public string ObjectStorage_SelectExistingCreateDates() =>
-        "SELECT o._id as Id, o._date_create as DateCreate, s._structure_hash as SchemeHash FROM _objects o JOIN _schemes s ON s._id = o._id_scheme WHERE o._id IN (SELECT CAST(value AS BIGINT) FROM STRING_SPLIT(@p0, ','))";
+        "SELECT o._id as Id, o._date_create as DateCreate, s._structure_hash as SchemeHash, s._id as SchemeId FROM _objects o JOIN _schemes s ON s._id = o._id_scheme WHERE o._id IN (SELECT CAST(value AS BIGINT) FROM STRING_SPLIT(@p0, ',')) " +
+        "UNION ALL SELECT 0, NULL, s._structure_hash, s._id FROM _schemes s WHERE s._id IN (SELECT CAST(value AS BIGINT) FROM STRING_SPLIT(@p1, ','))";
 
     public string ObjectStorage_SelectIdHashPairs() =>
         "SELECT _id as Id, _hash as Hash FROM _objects WHERE _id IN (SELECT CAST(value AS BIGINT) FROM STRING_SPLIT(@p0, ','))";
@@ -1060,6 +1077,17 @@ public class MsSqlDialect : ISqlDialect
         JOIN sys.tables t ON t.object_id = i.object_id
         WHERE SCHEMA_NAME(t.schema_id) = 'dbo' AND t.name LIKE '[_]%' AND i.type > 0 AND i.name IS NOT NULL
           AND i.is_primary_key = 0 AND i.is_unique_constraint = 0
+        """;
+
+    // The repair's look for rows a unique index on the place of a value would refuse; the predicate is the index's own.
+    public string? Schema_SelectValueIndexDuplicates(IReadOnlyList<string> keyColumns, string? predicate) =>
+        $"""
+        SELECT TOP (100) _id_object AS [ObjectId], _id_structure AS [StructureId], COUNT_BIG(*) AS [Rows]
+        FROM _values
+        {(predicate == null ? "" : "WHERE " + predicate)}
+        GROUP BY {string.Join(", ", keyColumns)}
+        HAVING COUNT_BIG(*) > 1
+        ORDER BY _id_object, _id_structure
         """;
 
     private static string IndexStatsSql(bool withUsage)
@@ -1359,7 +1387,7 @@ public class MsSqlDialect : ISqlDialect
     public string? Query_PvtModuleVersionFunction() => "dbo.pvt_module_version";
 
     // Bump together with the literal RETURNed by dbo.pvt_module_version() in redb.MSSql/sql/v2-pvt/99_module_version.sql.
-    public string? Query_PvtRequiredVersion() => "0.2.50";
+    public string? Query_PvtRequiredVersion() => "0.2.51";
 
     // Created next to dbo.pvt_module_version() in 99_module_version.sql.
     public string? Query_PvtModuleCompatFunction() => "dbo.pvt_module_compat";
@@ -1436,50 +1464,54 @@ public class MsSqlDialect : ISqlDialect
         """;
     
     /// <summary>
-    /// Gets all active deletions for a user.
+    /// Gets all active deletions for a user: every trash container of the owner, with a parent or without one.
+    /// A trash container is a trash-scheme (-10) row whose parent is not a trash-scheme row: sp_mark_for_deletion hangs
+    /// every object it moves directly under its container, and gives the container the parent the caller named
+    /// (trashParentId) or none. The status alone does not tell them apart - it is an object's own value column.
     /// Params: @p0=userId
     /// Returns: trash_id, total, deleted, status, started_at, owner_id
     /// </summary>
     public string SoftDelete_GetUserActiveDeletions() => """
-        SELECT 
-            [_id] AS trash_id,
-            COALESCE([_value_long], 0) AS total,
-            COALESCE([_key], 0) AS deleted,
-            COALESCE([_value_string], 'pending') AS status,
-            [_date_create] AS started_at,
-            [_id_owner] AS owner_id
-        FROM [dbo].[_objects] 
-        WHERE [_id_owner] = @p0 
-          AND [_id_scheme] = -10 
-          AND [_id_parent] IS NULL
-          AND [_value_string] IN ('pending', 'running')
-        ORDER BY [_date_create] DESC
+        SELECT
+            c.[_id] AS trash_id,
+            COALESCE(c.[_value_long], 0) AS total,
+            COALESCE(c.[_key], 0) AS deleted,
+            COALESCE(c.[_value_string], 'pending') AS status,
+            c.[_date_create] AS started_at,
+            c.[_id_owner] AS owner_id
+        FROM [dbo].[_objects] c
+        WHERE c.[_id_owner] = @p0
+          AND c.[_id_scheme] = -10
+          AND c.[_value_string] IN ('pending', 'running')
+          AND NOT EXISTS (SELECT 1 FROM [dbo].[_objects] p WHERE p.[_id] = c.[_id_parent] AND p.[_id_scheme] = -10)
+        ORDER BY c.[_date_create] DESC
         """;
-    
+
     /// <summary>
-    /// Gets orphaned deletion tasks for recovery at startup.
+    /// Gets orphaned deletion tasks: the background worker's scan.
     /// CLUSTER-SAFE: Only returns pending OR running with stale _date_modify.
+    /// Every trash container, with a parent or without one (see <see cref="SoftDelete_GetUserActiveDeletions"/>).
+    /// The status is first narrowed with IN: that is what lets SQL Server seek IX__objects__value_string; the OR form
+    /// alone, next to the NOT EXISTS, made it scan the whole clustered index.
     /// Params: @p0=timeoutMinutes
     /// Returns: trash_id, total, deleted, status, owner_id
     /// </summary>
     public string SoftDelete_GetOrphanedTasks() => """
-        SELECT 
-            [_id] AS trash_id,
-            COALESCE([_value_long], 0) AS total,
-            COALESCE([_key], 0) AS deleted,
-            COALESCE([_value_string], 'pending') AS status,
-            [_id_owner] AS owner_id
-        FROM [dbo].[_objects] 
-        WHERE [_id_scheme] = -10 
-          AND [_id_parent] IS NULL
+        SELECT
+            c.[_id] AS trash_id,
+            COALESCE(c.[_value_long], 0) AS total,
+            COALESCE(c.[_key], 0) AS deleted,
+            COALESCE(c.[_value_string], 'pending') AS status,
+            c.[_id_owner] AS owner_id
+        FROM [dbo].[_objects] c
+        WHERE c.[_id_scheme] = -10
+          AND c.[_value_string] IN ('pending', 'running')
           AND (
-            [_value_string] = 'pending'
-            OR (
-              [_value_string] = 'running' 
-              AND [_date_modify] < DATEADD(MINUTE, -@p0, SYSDATETIMEOFFSET())
-            )
+            c.[_value_string] = 'pending'
+            OR c.[_date_modify] < DATEADD(MINUTE, -@p0, SYSDATETIMEOFFSET())
           )
-        ORDER BY [_date_create]
+          AND NOT EXISTS (SELECT 1 FROM [dbo].[_objects] p WHERE p.[_id] = c.[_id_parent] AND p.[_id_scheme] = -10)
+        ORDER BY c.[_date_create]
         """;
     
     /// <summary>

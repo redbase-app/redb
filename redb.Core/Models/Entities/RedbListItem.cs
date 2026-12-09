@@ -45,7 +45,7 @@ namespace redb.Core.Models.Entities
         public string? Alias { get; set; }
 
         // === Linked object: loaded on the reader's scope ===
-        // Owner decision 2026-09-15 (plan docs/V4/PROPS_CACHE_PROD_AND_TAILS_PLAN.md §4.1): a data object owns no connection.
+        // A data object owns no connection.
         // The item carries no loader delegate - it remembers only the database it came from - and Object loads on the live
         // redb scope of whoever reads it. The delegates it carried before (a per-item loader over the handing-out scope, a
         // process-wide fallback) opened a fresh scope and pooled connection per read wherever the right one was missing.
@@ -133,7 +133,7 @@ namespace redb.Core.Models.Entities
                 if (_objectLoaded) return _object;
                 if (!IdObject.HasValue) return _object;
 
-                // The freeze anatomy this shape avoids (tsum production, 2026-09-09, reproduced locally): items are shared
+                // The freeze anatomy this shape avoids (a production report, 2026-09-09, reproduced locally): items are shared
                 // through the static list cache, so a lock held ACROSS the load parked every toucher of the item
                 // process-wide behind the first one; and Task.Run needed a second pool thread per touch. So: load OUTSIDE
                 // any lock and on the calling thread, down to ADO.NET; concurrent touchers proceed independently (a racing

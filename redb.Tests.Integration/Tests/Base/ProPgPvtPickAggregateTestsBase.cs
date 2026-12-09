@@ -13,10 +13,10 @@ namespace redb.Tests.Integration.Tests.Base;
 ///
 /// <c>(array_agg(x) FILTER (...))[1]</c> builds an array per object and per field, which keeps the planner on a
 /// sorted GroupAggregate. <c>max(x) FILTER (...)</c> lets it hash-aggregate instead: on 200 000 objects the whole
-/// E015 page went from 1 106-1 367 ms to 838-975 ms (docs/v42/PVT_LEAD_FORM.md). The FILTER leaves one row per
+/// E015 page went from 1 106-1 367 ms to 838-975 ms. The FILTER leaves one row per
 /// object for a scalar field, so both return the same value.
 ///
-/// PostgreSQL 14 has no max() for boolean, uuid or bytea: boolean takes bool_or (the same value on one row),
+/// PostgreSQL has no max() for boolean, uuid or bytea: boolean takes bool_or (the same value on one row),
 /// uuid and bytea keep array_agg. The second half of the class runs such queries end to end, so a max() over a
 /// column that has none fails here and not in production.
 ///
@@ -124,7 +124,7 @@ public abstract class ProPgPvtPickAggregateTestsBase : IDisposable
             .ToSqlStringAsync();
 
         AssertCheapPick(sql, "flat query with a Guid field");
-        sql.Should().MatchRegex(@"(?i)\(array_agg\((?:\w+\.)?_guid\)", "PostgreSQL 14 has no max(uuid)");
+        sql.Should().MatchRegex(@"(?i)\(array_agg\((?:\w+\.)?_guid\)", "PostgreSQL has no max(uuid)");
         sql.Should().Contain("bool_or(", "PostgreSQL has no max(boolean)");
     }
 

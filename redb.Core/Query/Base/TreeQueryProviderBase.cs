@@ -607,6 +607,29 @@ public abstract class TreeQueryProviderBase : ITreeQueryProvider, Grouping.IList
     }
 
     /// <summary>
+    /// WhereHasAncestor with a maxDepth above 1 as the descendants of the matching ancestors down to that depth: the query
+    /// walks down from them as its parents with its own depth limit set to maxDepth, in the statement that reads the page,
+    /// instead of a statement that lists the descendants and a query that takes their ids back. The same answer only where
+    /// the walk from several parents visits each node once, at its smallest depth: an object lies at most maxDepth levels
+    /// below a matching ancestor exactly when the nearest one is that close, and a node under two nested matching
+    /// ancestors comes once. The caller confirms its walk does that. Null under the same conditions as
+    /// <see cref="AsChildrenOfAncestors{TProps}"/>, and when maxDepth is not above 1.
+    /// </summary>
+    protected static TreeQueryContext<TProps>? AsDescendantsWithinDepthOfAncestors<TProps>(
+        TreeQueryContext<TProps> context, TreeFilter hasAncestor, IReadOnlyCollection<long> ancestorIds)
+        where TProps : class, new()
+    {
+        if (hasAncestor.MaxDepth is not > 1 || context.RootObjectId.HasValue || context.ParentIds is { Length: > 0 }
+            || context.MaxDepth.HasValue || context.TreeFilters.Count != 1)
+            return null;
+
+        var rewritten = context.CloneWithMaxDepth(hasAncestor.MaxDepth.Value);
+        rewritten.TreeFilters = new List<TreeFilter>();
+        rewritten.ParentIds = ancestorIds.ToArray();
+        return rewritten;
+    }
+
+    /// <summary>
     /// Determines if WhereHasDescendant can be optimized through logic inversion
     /// </summary>
     protected TreeFilter? GetOptimizableHasDescendantFilter<TProps>(TreeQueryContext<TProps> context)

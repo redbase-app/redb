@@ -141,7 +141,9 @@ public static class Program
         });
 
         // Import command
-        var importCommand = new Command("import", "Import database from .redb file");
+        var importCommand = new Command("import",
+            "Import database from .redb file. Restart every application that uses the target database afterwards: " +
+            "the ids it reserved before the import can belong to imported rows.");
 
         var inputOption = new Option<string>("--input", "-i")
         {
@@ -663,6 +665,8 @@ public static class Program
                     Console.WriteLine($"not built: {result.Reason}");
                     foreach (var statement in result.Statements)
                         Console.WriteLine($"  {statement};");
+                    foreach (var duplicate in result.Duplicates)
+                        Console.WriteLine($"  {duplicate}");
                 }
                 foreach (var finding in result.NotBuilt.Where(f => f.State == redb.Core.Models.RedbIndexState.Differs))
                     Console.WriteLine($"left as is {finding}");

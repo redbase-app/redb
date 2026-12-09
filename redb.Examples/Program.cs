@@ -292,7 +292,7 @@ class Program
 
 
     /// <summary>
-    /// The flat database of the EF Core twins (redb.Export/doc/PLAN_EF_BENCHMARK.md): the schema from
+    /// The flat database of the EF Core twins: the schema from
     /// `redb flat --ddl-only`, the data seeded by EF itself (E203_ef). Same server and session options as
     /// the redb database below, so both sides run under the same settings.
     /// </summary>
@@ -342,7 +342,7 @@ class Program
                 c.PropsCacheMaxSize = 100000;
                 //c.PropsCacheTtl = TimeSpan.FromMinutes(60);
                 // PVT prefilter (Pro + PostgreSQL, opt-in). Flip to true and re-run E202 to
-                // diff the SQL with and without the cutting step. See docs/PVT_PREFILTER_PLAN.md.
+                // diff the SQL with and without the cutting step.
                 c.EnablePvtPrefilter = true;// Environment.GetEnvironmentVariable("REDB_PVT_PREFILTER") == "1";
             })
             // Examples live in their OWN databases (redb_examples), never in the test/Identity
@@ -522,7 +522,7 @@ class Program
         var compareWithEf = RunsOnEfProvider(platformKey);
 
         // Table with platforms as subrows for easy comparison
-        // No TIER column: the tier is redb's licence tier and says nothing about an EF line.
+        // No TIER column: the tier is the redb edition (Free or Pro) and says nothing about an EF line.
         var table = new TablePrinter(8, 44, 8, 10, 7, 50);
         table.Header("ID", "TITLE", "COUNT", "TIME", "SQL", "PLATFORM: STATUS");
 

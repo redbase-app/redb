@@ -15,13 +15,14 @@ namespace redb.Examples.Examples;
 /// NOT materialize the tombstone through the nested reference.
 ///
 /// Invariant checked (edition-agnostic):
-///   loaded.CurrentProject?.Props == null
-/// Free nulls the reference outright (get_object_json returns NULL for the
-/// trashed target); Pro leaves an id-only placeholder with Props == null
-/// (the trashed target is filtered out of Materialization_SelectObjectsByIds,
-/// so it is never substituted). Either way the trashed object is not loaded as
-/// live data. The _values._Object pointer is left intact, so the reference
-/// returns once the target is restored from trash.
+///   loaded.CurrentProject == null
+/// Free nulls the reference because get_object_json returns NULL for the trashed
+/// target; Pro nulls it because Materialization_SelectObjectsByIds does not return
+/// the trashed target, and leaves no id-only placeholder behind. Either way the
+/// trashed object is not loaded as live data. The _values._Object pointer is left
+/// intact: while the employee holds it, a purge of the trash skips the project
+/// instead of deleting it. Nothing restores a trashed object - the move into the
+/// trash overwrites its parent and scheme.
 /// </summary>
 [ExampleMeta("E188", "Soft-Delete - Nested Reference Not Materialized", "Core",
     ExampleTier.Free, 188, "SoftDelete", "Reference", "Trash", "-10",

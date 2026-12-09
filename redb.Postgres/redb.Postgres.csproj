@@ -23,6 +23,9 @@
   <ItemGroup>
     <!-- The Pro provider sends several statements in one batch through the connection's internal batch methods. -->
     <InternalsVisibleTo Include="redb.Postgres.Pro, PublicKey=$(RedbProPublicKey)" />
+    <!-- The server version check (Data/PostgresServerVersion.cs): redb init runs it too, the unit tests read it. -->
+    <InternalsVisibleTo Include="redb.Export" />
+    <InternalsVisibleTo Include="redb.Tests.Integration" />
   </ItemGroup>
 
   <ItemGroup>

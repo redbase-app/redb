@@ -81,7 +81,8 @@ public class BackgroundDeletionService : BackgroundService, IBackgroundDeletionS
     /// Mark objects for deletion. Returns once <c>SoftDeleteAsync</c> has re-parented
     /// the objects under the trash scheme (so they immediately disappear from regular
     /// queries). The physical purge runs in a future <see cref="ExecuteAsync"/> poll
-    /// cycle on a separate DB connection.
+    /// cycle on a separate DB connection, in portions of <see cref="DefaultBatchSize"/>:
+    /// <paramref name="batchSize"/> is not used and is kept for compatibility.
     /// </summary>
     public async Task<DeletionMark> DeleteAsync(
         IEnumerable<long> objectIds,

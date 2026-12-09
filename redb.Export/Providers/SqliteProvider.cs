@@ -34,6 +34,7 @@ public sealed class SqliteProvider : IDataProvider
         "_permissions",
         "_functions",
         "_dependencies",
+        "_migrations",
         "_structures",
         "_schemes",
         "_users_roles",

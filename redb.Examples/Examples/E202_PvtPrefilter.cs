@@ -9,7 +9,7 @@ namespace redb.Examples.Examples;
 
 /// <summary>
 /// Dumps SQL for the cases the PVT prefilter is meant to handle, so the same run can be
-/// compared with and without the cutting step. See <c>docs/PVT_PREFILTER_PLAN.md</c>.
+/// compared with and without the cutting step.
 ///
 /// The prefilter is opt-in. Run twice and diff:
 ///   <c>dotnet run --project redb.Examples -- E202</c>                     (off)
@@ -99,7 +99,7 @@ public class E202_PvtPrefilter : ExampleBase
             Console.WriteLine($"[{form,4}] {label}");
         }
 
-        // Top-level OR, both branches selective. The tsum case: one search string, several
+        // Top-level OR, both branches selective. A production case: one search string, several
         // fields. Row form, and with pg_trgm the LIKE finally reaches the column.
         await CaseAsync(
             "OR: two string fields, same needle",

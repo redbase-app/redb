@@ -47,7 +47,7 @@ namespace redb.Postgres.Data
             _connection = new NpgsqlRedbConnection(dataSource);
             var domain = redb.Core.Models.Configuration.RedbServiceConfiguration.ComputeCacheDomain(dataSource.ConnectionString);
             _keyGenerator = new NpgsqlKeyGenerator(dataSource, domain, scopeConnection: () => _connection);
-            _bulkOperations = new NpgsqlBulkOperations(_connection);
+            _bulkOperations = new NpgsqlBulkOperations(_connection) { TimeoutSource = () => BulkInsertTimeout };
         }
         
         /// <summary>

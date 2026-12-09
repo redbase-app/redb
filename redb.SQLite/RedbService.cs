@@ -139,9 +139,33 @@ public class RedbService : RedbServiceBase
     }
 
     /// <inheritdoc />
+    /// <remarks>
+    /// The script runs under a savepoint and is rolled back as a whole when a statement fails: the schema lock commits
+    /// its transaction when it is released, so the statements before the failure stayed in the file, and the next start
+    /// took the file with _schemes for an existing schema and ran the upgrade steps over the half of it.
+    /// </remarks>
     protected override async Task ExecuteSchemaScriptAsync(string sql)
     {
-        await Context.ExecuteAsync(sql);
+        await Context.ExecuteAsync("SAVEPOINT redb_schema_create");
+        try
+        {
+            await Context.ExecuteAsync(sql);
+        }
+        catch (Exception failure)
+        {
+            try
+            {
+                await Context.ExecuteAsync("ROLLBACK TO redb_schema_create");
+                await Context.ExecuteAsync("RELEASE redb_schema_create");
+            }
+            catch (Exception rollbackFailure)
+            {
+                // SQLite may have ended the transaction itself (a full disk): the creation error is the one to report.
+                failure.Data["redb.SchemaCreateRollbackFailure"] = rollbackFailure.Message;
+            }
+            throw;
+        }
+        await Context.ExecuteAsync("RELEASE redb_schema_create");
     }
 
     /// <summary>

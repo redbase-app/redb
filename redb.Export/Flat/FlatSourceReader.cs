@@ -93,7 +93,7 @@ internal sealed class FlatSourceReader
         var list = string.Join(", ", columns.Select(c => c.SourceColumn));
 
         await using var command = Command($"SELECT {list} FROM {sourceTable} ORDER BY _id");
-        await using var reader = await command.ExecuteReaderAsync(ct);
+        await using var reader = await SequentialRead.ExecuteReaderAsync(command, ct);
         while (await reader.ReadAsync(ct))
         {
             var row = new object?[columns.Count];
@@ -149,7 +149,7 @@ internal sealed class FlatSourceReader
         long? currentId = null;
         var values = new List<FlatSourceValue>();
 
-        await using var reader = await command.ExecuteReaderAsync(ct);
+        await using var reader = await SequentialRead.ExecuteReaderAsync(command, ct);
         while (await reader.ReadAsync(ct))
         {
             var objectId = reader.GetInt64(0);

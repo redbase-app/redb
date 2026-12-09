@@ -97,7 +97,7 @@ namespace redb.SQLite.Data
             => ((SqliteConnection)connection).BeginTransaction(deferred: false);
 
         // Fail-fast concurrency guard. This connection holds ONE persistent SqliteConnection reused for all
-        // Commands and teardown share ONE exclusion (CommandGate, tsum garage report
+        // Commands and teardown share ONE exclusion (CommandGate, a production report
         // 2026-09-11): this connection is NOT thread-safe, and racing a native SQLite query
         // with a handle close is worse than an exception. Two concurrent commands fail fast;
         // a command after teardown began is refused with ObjectDisposedException (the lazy
@@ -196,6 +196,29 @@ namespace redb.SQLite.Data
             if (!_disposed && _currentTransaction is not { IsActive: true } && Transaction.Current is { } ambient)
                 return (await AmbientConnectionRegistry.GetOrOpenAsync(ambient, DatabaseKey, SessionSignature, OpenAmbientAsync, BeginAmbientTransaction, cancellationToken)).Connection;
             return await GetOpenConnectionAsync(cancellationToken);
+        }
+
+        /// <inheritdoc />
+        public async Task<RedbConnectionLease> LeaseAsync(CancellationToken cancellationToken = default)
+        {
+            // One command's hold, as every command of this wrapper takes it: this wrapper's gate, and inside an ambient
+            // transaction the lease on the transaction's connection. Both are left when the lease is given back.
+            var command = EnterCommand();
+            try
+            {
+                var connection = await GetOpenConnectionAsync(cancellationToken);
+                // Microsoft.Data.Sqlite refuses a command without the transaction object on a connection with an open
+                // transaction: this wrapper's explicit one, or the one redb began on the ambient transaction's connection.
+                System.Data.Common.DbTransaction? transaction = _currentTransaction is { IsActive: true } explicitTransaction
+                    ? explicitTransaction.SqliteTransaction
+                    : _ambientLease?.Entry.OwnTransaction;
+                return new RedbConnectionLease(connection, transaction, command.Dispose);
+            }
+            catch
+            {
+                command.Dispose();
+                throw;
+            }
         }
 
         private async Task<SqliteConnection> GetOpenConnectionAsync(CancellationToken cancellationToken = default)

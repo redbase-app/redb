@@ -42,4 +42,18 @@ public class RedbSchemeMismatchException : Exception
         ExpectedSchemeId = expectedSchemeId;
         ActualSchemeId = actualSchemeId;
     }
+
+    /// <summary>
+    /// The same mismatch met elsewhere than in a load (a save under the id of an object of another scheme): the caller
+    /// says what happened and what was left untouched.
+    /// </summary>
+    public RedbSchemeMismatchException(long objectId, Type requestedType, long expectedSchemeId, long actualSchemeId,
+        string message)
+        : base(message)
+    {
+        ObjectId = objectId;
+        RequestedType = requestedType;
+        ExpectedSchemeId = expectedSchemeId;
+        ActualSchemeId = actualSchemeId;
+    }
 }

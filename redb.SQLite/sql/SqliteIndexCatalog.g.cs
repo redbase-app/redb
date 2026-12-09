@@ -169,6 +169,12 @@ public static partial class SqliteIndexCatalog
             @"CREATE INDEX ""IX__values__structure_string_object"" ON _values (_id_structure, _String, _id_object, _array_index) WHERE _String IS NOT NULL", RedbIndexOrigin.Base),
         new("IX__values__structures", "_values", false, ["_id_structure"], [],
             @"CREATE INDEX ""IX__values__structures"" ON _values (_id_structure)", RedbIndexOrigin.Base),
+        new("UIX__values__structure_object", "_values", true, ["_id_structure", "_id_object"], [],
+            @"CREATE UNIQUE INDEX ""UIX__values__structure_object"" ON _values (_id_structure, _id_object) WHERE _array_index IS NULL AND _array_parent_id IS NULL", RedbIndexOrigin.Base),
+        new("UIX__values__structure_object_array_index", "_values", true, ["_id_structure", "_id_object", "_array_parent_id", "_array_index"], [],
+            @"CREATE UNIQUE INDEX ""UIX__values__structure_object_array_index"" ON _values (_id_structure, _id_object, _array_parent_id, _array_index) WHERE _array_index IS NOT NULL", RedbIndexOrigin.Base),
+        new("UIX__values__structure_object_parent", "_values", true, ["_id_structure", "_id_object", "_array_parent_id"], [],
+            @"CREATE UNIQUE INDEX ""UIX__values__structure_object_parent"" ON _values (_id_structure, _id_object, _array_parent_id) WHERE _array_index IS NULL AND _array_parent_id IS NOT NULL", RedbIndexOrigin.Base),
         new("UIX__values__structure_unique", "_values", true, ["_id_structure", "_unique"], [],
             @"CREATE UNIQUE INDEX ""UIX__values__structure_unique"" ON _values (_id_structure, _unique) WHERE _unique IS NOT NULL", RedbIndexOrigin.Base),
     ];

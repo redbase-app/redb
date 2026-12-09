@@ -11,7 +11,7 @@ using redb.Tests.Integration.Models;
 namespace redb.Tests.Integration.Tests.Base;
 
 /// <summary>
-/// Plan docs/V4/LISTITEM_OBJECT_WALKERS_AND_PRO_SYNC_LOAD_PLAN.md, part B. The synchronous <c>Load&lt;T&gt;</c> is the
+/// The synchronous <c>Load&lt;T&gt;</c> is the
 /// thread-pool-free twin of <c>LoadAsync</c> (the sync getter of <see cref="RedbListItem.Object"/> runs on it). On Pro it
 /// took the Free in-database JSON builder instead of the Pro C# materializer: Pro SQLite has no such function and
 /// failed, Pro MSSQL/PostgreSQL built a different object (list items lost their object link).
@@ -173,7 +173,7 @@ public abstract class ProSyncLoadTestsBase
     /// <summary>
     /// The synchronous road: commands went through the recording context (positive control), none of them is the Free
     /// JSON builder, and every one ran on the calling thread - a hop to the pool (Task.Run, Parallel.ForEach) parks the
-    /// caller behind pool capacity, the anatomy of the tsum freeze (2026-09-09).
+    /// caller behind pool capacity, the anatomy of a production freeze (2026-09-09).
     /// </summary>
     private static void AssertSyncRoad(string path, IReadOnlyList<RecordedCommand> commands, int callingThread)
     {

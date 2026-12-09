@@ -11,8 +11,7 @@ namespace redb.Tests.Integration.Tests.Base;
 /// A reference whose target left for the trash loads as null in its place, in a collection too: an array keeps its
 /// length and a dictionary keeps the key. The PostgreSQL and SQLite Free builders and every Pro materializer agree; the
 /// MSSQL Free builder dropped the element (STRING_AGG skips the NULL of the nested get_object_json) and the dictionary
-/// key with it. Found by the Free host of <see cref="ListItemObjectWalkTestsBase"/> (plan
-/// docs/V4/LISTITEM_OBJECT_WALKERS_AND_PRO_SYNC_LOAD_PLAN.md).
+/// key with it. Found by the Free host of <see cref="ListItemObjectWalkTestsBase"/>.
 /// </summary>
 public abstract class TrashedReferenceTargetTestsBase
 {

@@ -64,7 +64,7 @@ public static class SqliteOptionsExtensions
         // functions (get_object_json, pvt_build_*_sql, ...). Honour an explicit override
         // (REDB_SQLITE_EXTENSION env / manual NativeExtensionPath) first; otherwise
         // auto-locate the binary shipped in this package next to the running app.
-        // Pro never sets NativeExtensionPath (it materializes/queries in C#).
+        // Pro locates it too: it reads objects in C#, but the JSON of an object is get_object_json.
         Data.SqliteDataSource.NativeExtensionPath ??= Data.SqliteDataSource.LocatePackagedExtension();
 
         // DataSource and Context
@@ -91,7 +91,9 @@ public static class SqliteOptionsExtensions
         services.AddScoped<IUserProvider, SqliteUserProvider>();
         services.AddScoped<IPermissionProvider, SqlitePermissionProvider>();
         services.AddScoped<IRedbObjectSerializer, SystemTextJsonRedbSerializer>();
+        #pragma warning disable CS0618 // per-user configuration is deprecated (RedbDeprecation.UserConfiguration); still registered until the next major
         services.AddScoped<Core.Configuration.IUserConfigurationService, Core.Configuration.UserConfigurationService>();
+        #pragma warning restore CS0618
         
         // Query providers
         services.AddScoped<ILazyPropsLoader, LazyPropsLoader>();

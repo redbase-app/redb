@@ -126,4 +126,30 @@ public abstract class MigrationTargetAddressingTestsBase
         var loaded = await Redb.LoadAsync<MigrationTargetProbeProps>(id);
         loaded!.Props.Items[0].LineTotal.Should().Be(0, "a refused migration must not have written anything");
     }
+
+    /// <summary>
+    /// A migration writes a nested field past the save and resets only the object hash; the hash of the
+    /// nested node keeps the pre-migration value. An object loaded before the migration and saved as it was
+    /// must write its own state: the save carries Qty = 3, so the stored value must be 3 afterwards.
+    /// </summary>
+    [Fact]
+    public async Task Target_NestedByStringPath_SaveOfObjectLoadedBefore_WritesItsState()
+    {
+        await ResetAsync();
+        var id = await SeedAsync();
+        var before = await Redb.LoadAsync<MigrationTargetProbeProps>(id);
+        before!.Props.Details!.Qty.Should().Be(3);
+
+        var results = await Redb.MigrateAsync<MigrationTargetProbeProps, MigrationTargetNestedByNameMigration>(_dialect);
+        results.Should().OnlyContain(r => r.Success, $"the string path reaches the nested field; observed: {Describe(results)}");
+
+        var migrated = await Redb.LoadAsync<MigrationTargetProbeProps>(id);
+        migrated!.Props.Details!.Qty.Should().Be(30, "the transform multiplied the nested value by 10");
+
+        await Redb.SaveAsync(before);
+
+        var after = await Redb.LoadAsync<MigrationTargetProbeProps>(id);
+        after!.Props.Details!.Qty.Should().Be(3,
+            "the save of the object loaded before the migration carries Qty = 3; a stale node hash must not skip it");
+    }
 }

@@ -72,6 +72,40 @@ public abstract class ExportSchemaGateTestsBase
     /// <summary>Runs a statement on <paramref name="cs"/>.</summary>
     protected abstract Task ExecuteSqlAsync(string cs, string sql);
 
+    /// <summary>The statement that reads the schema version of a database, as the gate reads it.</summary>
+    protected abstract string SchemaVersionSql { get; }
+
+    [Fact]
+    public async Task AnExport_NamesTheSchemaVersionOfItsSource_InTheHeader()
+    {
+        var (file, source) = await ExportOfSeededAsync();
+        var expected = await ScalarAsync(source, SchemaVersionSql);
+        expected.Should().NotBeNullOrEmpty("precondition: the seeded source states its schema version");
+
+        using var header = System.Text.Json.JsonDocument.Parse(File.ReadLines(file).First());
+
+        header.RootElement.TryGetProperty("source_schema", out var sourceSchema).Should().BeTrue();
+        sourceSchema.GetString().Should().Be(expected);
+        header.RootElement.GetProperty("version").GetString().Should().Be("1.0", "the property is an addition to format 1.0");
+    }
+
+    [Fact]
+    public async Task AFileWithoutTheSourceSchema_ImportsAsBefore()
+    {
+        var (file, source) = await ExportOfSeededAsync();
+        var lines = File.ReadAllLines(file);
+        var header = System.Text.Json.Nodes.JsonNode.Parse(lines[0])!.AsObject();
+        header.Remove("source_schema");
+        lines[0] = header.ToJsonString();
+        File.WriteAllLines(file, lines);
+
+        var target = await SeededAsync("dst");
+        await ImportAsync(target, file, SupportsParallel ? 2 : 1);
+
+        var objects = (await SnapshotAsync(source)).Single(l => l.StartsWith("_objects=", StringComparison.Ordinal));
+        (await SnapshotAsync(target)).Should().Contain(objects, "a file of an earlier version has no such property");
+    }
+
     private const string TimeOnlyTypeId = "-9223372036854775685";
     private const string TimeSpanTypeId = "-9223372036854775684";
 

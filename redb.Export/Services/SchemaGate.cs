@@ -49,15 +49,19 @@ internal static class SchemaGate
 {
     private const string Reason = "the redb CLI does not upgrade a database";
 
-    /// <summary>Checks the source of an export.</summary>
-    public static Task CheckSourceAsync(IDataProvider provider, CancellationToken ct) =>
+    /// <summary>
+    /// Checks the source of an export and returns its schema version as read: the module version on PostgreSQL and
+    /// SQL Server, <c>PRAGMA user_version</c> on SQLite.
+    /// </summary>
+    public static Task<string> CheckSourceAsync(IDataProvider provider, CancellationToken ct) =>
         CheckAsync(provider, ExpectedSchema.For(provider), export: true, ct);
 
     /// <summary>Checks the target of an import.</summary>
     public static Task CheckTargetAsync(IDataProvider provider, CancellationToken ct) =>
         CheckAsync(provider, ExpectedSchema.For(provider), export: false, ct);
 
-    private static async Task CheckAsync(IDataProvider provider, ExpectedSchema expected, bool export, CancellationToken ct)
+    /// <summary>Checks the database and returns the schema version it states.</summary>
+    private static async Task<string> CheckAsync(IDataProvider provider, ExpectedSchema expected, bool export, CancellationToken ct)
     {
         var connection = provider.Connection;
 
@@ -76,7 +80,7 @@ internal static class SchemaGate
             : await ReadModuleAsync(connection, expected, ct);
 
         if (deployed == expected.RequiredVersion)
-            return;
+            return expected.RequiredVersion;
 
         var what = export ? "export from it" : "import into it";
         if (!newer)
@@ -105,6 +109,8 @@ internal static class SchemaGate
             throw new RedbSchemaNewerException(expected.Provider, deployed!, expected.RequiredVersion, fromPackage,
                 "Import with a redb CLI of the version whose packages run on this database.");
         }
+
+        return deployed!;
     }
 
     /// <summary>The module version and whether it is newer than the required one; a missing module reads as null.</summary>

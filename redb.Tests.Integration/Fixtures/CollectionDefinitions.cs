@@ -29,5 +29,8 @@ public class PostgresNoCollationCollection : ICollectionFixture<PostgresNoCollat
 [CollectionDefinition("SqliteCollation")]
 public class SqliteCollationCollection : ICollectionFixture<SqliteCollationFixture>;
 
+[CollectionDefinition("SqliteProCollation")]
+public class SqliteProCollationCollection : ICollectionFixture<SqliteProCollationFixture>;
+
 [CollectionDefinition("PostgresProCollation")]
 public class PostgresProCollationCollection : ICollectionFixture<PostgresProCollationFixture>;

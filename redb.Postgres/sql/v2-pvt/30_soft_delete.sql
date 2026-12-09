@@ -77,7 +77,15 @@ BEGIN
       AND _id_scheme != -10;
 
     GET DIAGNOSTICS v_count = ROW_COUNT;
-    
+
+    -- Trash containers that lay under an object of the subtree (the walk above stops at them, at any depth) move to
+    -- the root, so each is still found by the scan and purged on its own with the live-reference check, instead of
+    -- staying under a trashed object and being cascaded away with it. _date_modify stays: it is a running
+    -- container's heartbeat.
+    UPDATE _objects SET _id_parent = NULL
+    WHERE _id_scheme = -10
+      AND _id_parent IN (SELECT _id FROM _objects WHERE _id_parent = v_trash_id AND _id_scheme = -10);
+
     -- V4 (UNIQUE, decision 9): a soft-deleted object releases its keys, whole and at once.
     -- Without this the trash scheme (-10) acts as one more uniqueness namespace and a repeated
     -- or cross-scheme delete fails on the unique index. Same transaction as the move above:
