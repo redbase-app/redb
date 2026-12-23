@@ -298,10 +298,39 @@ public abstract class BaseFilterExpressionParser : IFilterExpressionParser
 
         if (value == null)
         {
-            return new NullCheckExpression(property, op == ComparisonOperator.Equal);
+            return op is ComparisonOperator.Equal or ComparisonOperator.NotEqual
+                ? new NullCheckExpression(property, op == ComparisonOperator.Equal)
+                : OrderedAgainstNull(binary, op);
         }
 
+        // The comparison is kept as field-operator-value: a field on the right turns the operator around, 5 > p.Age is
+        // p.Age < 5.
+        if (!IsPropertyAccess(binary.Left))
+            op = op switch
+            {
+                ComparisonOperator.GreaterThan => ComparisonOperator.LessThan,
+                ComparisonOperator.GreaterThanOrEqual => ComparisonOperator.LessThanOrEqual,
+                ComparisonOperator.LessThan => ComparisonOperator.GreaterThan,
+                ComparisonOperator.LessThanOrEqual => ComparisonOperator.GreaterThanOrEqual,
+                _ => op,
+            };
+
         return new ComparisonExpression(property, op, value);
+    }
+
+    /// <summary>
+    /// <c>p.F &gt; x</c> (or <c>&gt;=</c>, <c>&lt;</c>, <c>&lt;=</c>, either side) with <c>x</c> null: C# finds no object,
+    /// with a value or without. The comparison goes to the database as it is written, the field against NULL, which SQL
+    /// holds unknown, and so its negation: the rule of a field without a value (README).
+    /// </summary>
+    private FilterExpression OrderedAgainstNull(BinaryExpression binary, ComparisonOperator op)
+    {
+        var fieldOnLeft = ReadsParameter(binary.Left);
+        var field = FieldOperand(fieldOnLeft ? binary.Left : binary.Right);
+        var empty = new ConstantValueExpression(null, (fieldOnLeft ? binary.Right : binary.Left).Type);
+        return fieldOnLeft
+            ? CreateExtendedComparison(binary, op, field, empty)
+            : CreateExtendedComparison(binary, op, empty, field);
     }
     
     /// <summary>
@@ -452,9 +481,13 @@ public abstract class BaseFilterExpressionParser : IFilterExpressionParser
         // ReadOnlySpan Convert over the underlying array/list; a ref struct cannot
         // be compiled by EvaluateExpression, so unwrap the conversion back to the
         // collection first.
+        // C# 14 / .NET 10 binds it over an array of a type that is not IEquatable (a nullable value type) to the
+        // overload with a comparer, and passes the default null comparer: the same IN. A comparer given by the
+        // caller has no SQL form and is refused below.
         if (declaringType == typeof(MemoryExtensions)
             && methodName == "Contains"
-            && method.Arguments.Count == 2)
+            && (method.Arguments.Count == 2
+                || method.Arguments.Count == 3 && method.Arguments[2] is ConstantExpression { Value: null }))
         {
             // The receiver is a ReadOnlySpan<T> built from the underlying array —
             // the compiler emits the array→span conversion as a Call (op_Implicit /

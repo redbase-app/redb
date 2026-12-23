@@ -1000,13 +1000,13 @@ public class SqliteDialect : ISqlDialect
     // ============================================================
 
     public string Lists_SelectById() =>
-        "SELECT _id, _name FROM _lists WHERE _id = $1";
+        "SELECT _id, _name, _alias FROM _lists WHERE _id = $1";
 
     public string Lists_SelectByName() =>
-        "SELECT _id, _name FROM _lists WHERE _name = $1";
+        "SELECT _id, _name, _alias FROM _lists WHERE _name = $1";
 
     public string Lists_SelectAll() =>
-        "SELECT _id, _name FROM _lists ORDER BY _name";
+        "SELECT _id, _name, _alias FROM _lists ORDER BY _name";
 
     public string Lists_Insert() =>
         "INSERT INTO _lists (_id, _name, _alias) VALUES ($1, $2, $3)";

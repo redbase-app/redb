@@ -27,4 +27,12 @@
     <PackageReference Include="redb.Core" />
   </ItemGroup>
 
+  <!-- Components.Forms brings Microsoft.Extensions.Validation, pinned to 10.0.16 by the security baseline
+       (GHSA-rqwp-67g9-2w53); that package needs these two at 10.0.16, above the 10.0.13 family pin of this line.
+       Not a published package, so the override stays here. -->
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Extensions.DependencyInjection.Abstractions" VersionOverride="$(RedbSecAspNetCoreVersion)" />
+    <PackageReference Include="Microsoft.Extensions.Options" VersionOverride="$(RedbSecAspNetCoreVersion)" />
+  </ItemGroup>
+
 </Project>

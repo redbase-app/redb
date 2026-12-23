@@ -1028,20 +1028,19 @@ namespace redb.Core.Providers.Base
 
         /// <summary>
         /// Computing base array record hash from element hashes
-        /// For RedbObject[] and ListItem[] - combines element hashes
-        /// For others - uses standard array hash
+        /// For RedbObject[] - combines element hashes (each element carries the hash of its object)
+        /// For others, ListItem[] included (its elements carry no hash) - uses standard array hash
         /// </summary>
         private async Task ComputeArrayHashFromElements(RedbValue baseArrayRecord, StructureTreeNode arrayStructureNode, List<RedbValue> valuesList, object rawValue)
         {
             // Check the array element type
             var isRedbObjectArray = await IsRedbObjectStructure(arrayStructureNode.Structure);
-            var isListItemArray = await IsListItemStructure(arrayStructureNode.Structure);
 
-            if (isRedbObjectArray || isListItemArray)
+            if (isRedbObjectArray)
             {
-                // For RedbObject[] and ListItem[] - collect element hashes
+                // For RedbObject[] - collect element hashes
                 var elementHashes = valuesList
-                    .Where(v => v.ArrayParentId == baseArrayRecord.Id && !string.IsNullOrEmpty(v.ArrayIndex) && v.Guid.HasValue)
+                    .Where(v => v.ArrayParentId == baseArrayRecord.Id && v.ArrayIndex != null && v.Guid.HasValue)
                     .OrderBy(v => int.TryParse(v.ArrayIndex, out var idx) ? idx : 0)
                     .Select(v => v.Guid!.Value)
                     .ToList();

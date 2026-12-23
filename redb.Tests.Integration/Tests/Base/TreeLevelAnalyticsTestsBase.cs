@@ -1,3 +1,4 @@
+using System.Linq.Expressions;
 using redb.Core;
 using redb.Core.Models.Contracts;
 using redb.Core.Models.Entities;
@@ -59,7 +60,10 @@ public abstract class TreeLevelAnalyticsTestsBase
         ["descof-depth1"] = 2, ["descof-under-depth2"] = 4, ["ancestor-depth1"] = 12, ["descendant-depth1"] = 6,
         ["lv-children"] = 2, ["lv-descof"] = 4, ["lv-leaves"] = 6, ["lv-two-sets"] = 2, ["lv-multi"] = 8,
         ["lv-multi-nodepth"] = 8, ["lv-depth1"] = 3, ["lv-scheme"] = 15,
-        ["multi-depth2-level2plus"] = 4, ["seed-level1"] = 2, ["seed-depth2-level2"] = 2
+        ["multi-depth2-level2plus"] = 4, ["seed-level1"] = 2, ["seed-depth2-level2"] = 2,
+        ["lv-variable"] = 12, ["lv-nullable-variable"] = 12, ["lv-value-left"] = 12, ["lv-value-left-depth2"] = 9,
+        ["lv-range"] = 9, ["lv-range-value-left"] = 9, ["lv-range-variables"] = 9, ["lv-two-lower-bounds"] = 12,
+        ["lv-two-upper-bounds"] = 3, ["lv-equal-twice"] = 3
     };
 
     public static IEnumerable<object[]> Cases() => Expected.Keys.Select(c => new object[] { c });
@@ -103,8 +107,48 @@ public abstract class TreeLevelAnalyticsTestsBase
         "multi-depth2-level2plus" => Redb.TreeQuery<EmployeeProps>(s.Children.Take(2), maxDepth: 2).WhereLevel(l => l >= 2),
         "seed-level1" => Redb.TreeQuery<EmployeeProps>(s.Children[0]).WhereLevel(1),
         "seed-depth2-level2" => Redb.TreeQuery<EmployeeProps>(s.Children[0], maxDepth: 2).WhereLevel(2),
+        // The other side of a level condition is read as C# reads it: a variable by its value, a value on the left with the
+        // operator turned, two bounds joined by && as a range, two bounds of one direction as the stricter one.
+        "lv-variable" => Redb.TreeQuery<EmployeeProps>(s.Root).WhereLevel(l => l >= MinLevel),
+        "lv-nullable-variable" => Redb.TreeQuery<EmployeeProps>(s.Root).WhereLevel(l => l >= NullableMinLevel),
+        "lv-value-left" => Redb.TreeQuery<EmployeeProps>(s.Root).WhereLevel(l => 2 <= l),
+        "lv-value-left-depth2" => Redb.TreeQuery<EmployeeProps>(s.Root, maxDepth: 2).WhereLevel(l => 0 < l),
+        "lv-range" => Redb.TreeQuery<EmployeeProps>(s.Root).WhereLevel(l => l >= 1 && l <= 2),
+        "lv-range-value-left" => Redb.TreeQuery<EmployeeProps>(s.Root).WhereLevel(l => 1 <= l && 3 > l),
+        "lv-range-variables" => Redb.TreeQuery<EmployeeProps>(s.Root).WhereLevel(l => l > MinLevel - 2 && MinLevel >= l),
+        "lv-two-lower-bounds" => Redb.TreeQuery<EmployeeProps>(s.Root).WhereLevel(l => l > 0 && l > 1),
+        "lv-two-upper-bounds" => Redb.TreeQuery<EmployeeProps>(s.Root).WhereLevel(l => l < 3 && 2 > l),
+        "lv-equal-twice" => Redb.TreeQuery<EmployeeProps>(s.Root).WhereLevel(l => l == 1 && 1 == l),
         _ => throw new ArgumentOutOfRangeException(nameof(kind))
     };
+
+    private static readonly int MinLevel = 2;
+    private static readonly int? NullableMinLevel = 2;
+    private static readonly int? EmptyLevel = null;
+
+    /// <summary>
+    /// A level condition WhereLevel cannot read is refused with the expression in the message. It used to be read as
+    /// level 0, so the query returned the start node alone.
+    /// </summary>
+    [Fact]
+    public void WhereLevel_RefusesAConditionItCannotRead()
+    {
+        var conditions = new Expression<Func<int, bool>>[]
+        {
+            l => l != 1,
+            l => l == 1 || l == 3,
+            l => l % 2 == 0,
+            l => !(l > 1),
+            l => l == 1 && l == 2,
+            l => l >= EmptyLevel,
+        };
+        foreach (var condition in conditions)
+        {
+            var act = () => Redb.TreeQuery<EmployeeProps>(1).WhereLevel(condition);
+            act.Should().Throw<NotSupportedException>(condition.ToString())
+                .WithMessage("*WhereLevel*" + condition.Body + "*");
+        }
+    }
 
     [Theory]
     [MemberData(nameof(Cases))]

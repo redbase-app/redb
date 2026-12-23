@@ -398,4 +398,43 @@ public abstract class GroupByHavingTestsBase
         some.Select(r => r.Dept).Should().BeEquivalentTo(expected);
         some.Select(r => r.Row).Should().BeEquivalentTo(Enumerable.Range(1, some.Count).Select(i => (long)i));
     }
+
+    /// <summary>
+    /// A value on the left of a HAVING comparison compares as written: 'limit &lt; Sum' keeps the groups above the limit.
+    /// The limit is the middle sum of the seeded groups, so the groups above and below it differ.
+    /// </summary>
+    [Fact]
+    public async Task GroupBy_Having_AValueOnTheLeft_ComparesAsWritten()
+    {
+        var ids = await SeedAsync();
+        var sums = (await Seeded(ids).ToListAsync()).GroupBy(o => o.Props.Department)
+            .ToDictionary(g => g.Key, g => g.Sum(o => o.Props.Salary));
+        var limit = sums.Values.OrderBy(s => s).ElementAt(sums.Count / 2);
+
+        var above = await Seeded(ids).GroupBy(e => e.Department)
+            .Having(g => limit < Agg.Sum(g, e => e.Salary))
+            .SelectAsync(g => new { Dept = g.Key });
+        var notAbove = await Seeded(ids).GroupBy(e => e.Department)
+            .Having(g => limit >= Agg.Sum(g, e => e.Salary))
+            .SelectAsync(g => new { Dept = g.Key });
+
+        above.Select(r => r.Dept).Should().BeEquivalentTo(sums.Where(p => limit < p.Value).Select(p => p.Key));
+        notAbove.Select(r => r.Dept).Should().BeEquivalentTo(sums.Where(p => limit >= p.Value).Select(p => p.Key));
+    }
+
+    /// <summary>
+    /// A value on the left in the condition of Agg.Count compares as written: '30 &lt; e.Age' counts the older ones.
+    /// </summary>
+    [Fact]
+    public async Task GroupBy_AggCountCondition_AValueOnTheLeft_ComparesAsWritten()
+    {
+        var ids = await SeedAsync();
+        var objects = await Seeded(ids).ToListAsync();
+
+        var rows = await Seeded(ids).GroupBy(e => e.Department)
+            .SelectAsync(g => new { Dept = g.Key, Older = Agg.Count(g, e => 30 < e.Age), Younger = Agg.Count(g, e => 30 >= e.Age) });
+
+        rows.Select(r => (r.Dept, r.Older, r.Younger)).Should().BeEquivalentTo(objects.GroupBy(o => o.Props.Department)
+            .Select(g => (g.Key, g.Count(o => 30 < o.Props.Age), g.Count(o => 30 >= o.Props.Age))));
+    }
 }

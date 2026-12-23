@@ -24,7 +24,7 @@
     <!-- Version of the redb packages for the projects that take them from NuGet (the UI projects): the last version
          published on nuget.org, not $(Version), so these projects restore while develop carries an unpublished
          version. The release agent raises it right after the packages of a release are published. -->
-    <RedbPackageVersion>4.7.9</RedbPackageVersion>
+    <RedbPackageVersion>4.7.10</RedbPackageVersion>
   </PropertyGroup>
 
   <PropertyGroup Condition="'$(ManagePackageVersionsCentrally)' == ''
@@ -71,7 +71,7 @@
     <PackageVersion Include="Microsoft.FluentUI.AspNetCore.Components.Icons" Version="4.13.2" />
     <PackageVersion Include="Microsoft.VisualStudio.Azure.Containers.Tools.Targets" Version="1.23.0" />
     <PackageVersion Include="Markdig" Version="1.4.1" />
-    <PackageVersion Include="YamlDotNet" Version="18.1.0" />
+    <PackageVersion Include="YamlDotNet" Version="18.1.2" />
     <PackageVersion Include="Stripe.net" Version="53.0.0" />
   </ItemGroup>
 

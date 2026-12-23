@@ -93,6 +93,10 @@ public class MsSqlDialect : ISqlDialect
     
     public string FormatDateTimeOffsetLiteral(DateTimeOffset dto)
         => $"'{dto.UtcDateTime:yyyy-MM-ddTHH:mm:ss.ffffffZ}'";
+
+    // N: _String is nvarchar; a plain '...' is varchar and loses every character outside the code page.
+    public string FormatStringLiteral(string value)
+        => "N'" + value.Replace("'", "''") + "'";
     
     // ============================================================
     // === ROLES SQL ===
@@ -974,13 +978,13 @@ public class MsSqlDialect : ISqlDialect
     // ============================================================
     
     public string Lists_SelectById() =>
-        "SELECT _id, _name FROM _lists WHERE _id = @p0";
+        "SELECT _id, _name, _alias FROM _lists WHERE _id = @p0";
     
     public string Lists_SelectByName() =>
-        "SELECT _id, _name FROM _lists WHERE _name = @p0";
+        "SELECT _id, _name, _alias FROM _lists WHERE _name = @p0";
     
     public string Lists_SelectAll() =>
-        "SELECT _id, _name FROM _lists ORDER BY _name";
+        "SELECT _id, _name, _alias FROM _lists ORDER BY _name";
     
     public string Lists_Insert() =>
         "INSERT INTO _lists (_id, _name, _alias) VALUES (@p0, @p1, @p2)";

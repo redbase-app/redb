@@ -140,6 +140,7 @@ namespace redb.SQLite.Data
             ApplyPragmas(conn);
             SqliteCaseFolding.Install(conn, UnicodeCaseFolding);
             SqliteRegexFunctions.Install(conn);
+            SqliteRealList.Install(conn);
             EnsureCleanTransactionState(conn);
             InstallLazyRefs(conn);
             return conn;
@@ -154,6 +155,7 @@ namespace redb.SQLite.Data
             await ApplyPragmasAsync(conn);
             SqliteCaseFolding.Install(conn, UnicodeCaseFolding);
             SqliteRegexFunctions.Install(conn);
+            SqliteRealList.Install(conn);
             await EnsureCleanTransactionStateAsync(conn);
             InstallLazyRefs(conn);
             return conn;

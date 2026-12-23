@@ -25,6 +25,69 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 Pending changes live in `changelog/unreleased/` until the release; `pwsh scripts/changelog.ps1 -Preview` shows them.
 
+## [4.7.10] — 2026-12-24
+
+### Security
+
+- **Dependencies patched for the December 2026 .NET advisories.** Microsoft.Bcl.Cryptography and System.Text.Json, which come in transitively in their 10.0 packages on every target framework, are pinned to 10.0.16 (GHSA-jhxf-6qff-p2jg). Nothing to change in your code.
+
+### Changed
+
+- The Pro migrations `DefaultValue` and `Transform`, which always failed with a SQL error in 4.7, are refused with a clear
+  message before anything is written, a dry run included. They work from 4.8. Packages: `redb.Core.Pro`.
+
+### Fixed
+
+- **A changed list of list items is saved under ChangeTracking, and a unique list of list items keys its items.** The
+  hash of such a list was zeros whatever it held, so ChangeTracking skipped a list whose items changed and every
+  non-empty `[RedbUnique]` list claimed one key; the hash now follows the items. Packages: `redb.Core`, `redb.Core.Pro`.
+- **A dictionary entry with an empty string as its key is loaded, and a change of its value is saved**: it was saved but
+  left out of the loaded object, and a save with change tracking did not write its new value. Packages: `redb.Core`, `redb.Core.Pro`.
+- **`array.Contains(p.Field)` over an array of a nullable type works on .NET 10**: C# 14 compiles `long?[] ids;
+  ids.Contains(p.Tag)` to the span overload with a comparer, which the filter refused with "Method
+  MemoryExtensions.Contains is not supported"; it is now the same `IN` as before. A comparer passed explicitly is still refused. Packages: `redb.Core`.
+- **A value on the left of `>`, `>=`, `<`, `<=` returned the opposite set.** `5 > p.Age` was run as `p.Age > 5` for a
+  number or date field, with or without `?` (`int`, `int?`, `decimal?`, `DateTime?`, `DateTimeOffset?`, ...). Check your
+  filters written as `value > field`: they return the right objects now. Packages: `redb.Core`.
+- **`AddNewObjectsAsync` writes the object key (`ValueUnique`).** The objects it added were stored without the key, so
+  they were not found by it and a second object with the same key was not refused. Objects added before keep no key:
+  load each one, set `ValueUnique` and save it; a duplicate key is refused at that save. Packages: `redb.Core`.
+- **`>`, `>=`, `<`, `<=` against a variable that holds `null` find nothing, as in C#.** Before, such a filter found every
+  object with a value for the field, and its negation every object without one; now the negation finds nothing either,
+  as for a field without a value. Packages: `redb.Core`.
+- **A list read by name, renamed and saved is no longer found by its old name.** `GetListByNameAsync` with the old
+  name kept returning the renamed list from the cache until the cache entry expired. Packages: `redb.Core`.
+- **`WhereLevel(level => ...)` no longer turns a condition it cannot read into "level 0".** A variable (`level >= min`),
+  a value on the left (`2 <= level`) and a range joined by `&&` now filter by the levels they name. `!=`, `||` and other
+  conditions throw `NotSupportedException` instead of returning the start node alone. Packages: `redb.Core`.
+- **`Contains`, `Any()` and `Length` of a list inside a dictionary entry work on every engine.** A filter such as
+  `e.History["2024"].Projects.Contains(x)` failed with a database error on PostgreSQL, found nothing on SQL Server and
+  matched the list under any key on SQLite; `Any()` and `Length` failed on PostgreSQL and found no object elsewhere. Packages: `redb.Core.Pro`, `redb.Postgres.Pro`, `redb.MSSql.Pro`, `redb.SQLite.Pro`.
+- **A data migration with `When(...)` is refused instead of changing every object.** The condition was never applied:
+  `builder.Property(p => p.X).When(...).ComputedFrom(...)` rewrote the field on every object of the scheme. A migration
+  with `When` that has not run yet now throws before anything is written, a dry run included; drop `When`,
+  use `??` in the expression for an empty value, or change the objects in your own code.
+  A migration that already ran is not refused. Packages: `redb.Core.Pro`.
+- **A Pro migration `ComputedFrom` no longer drops a minus or a captured variable.** `p => -p.Amount` wrote the amount and
+  `p => step + p.Amount` left out the step, and the migration reported success: if you ran such a `ComputedFrom`, check that
+  property's data. The variable is now computed; a negation, a nested property and a conditional are refused.
+  `.ComputedFrom(...)` onto a `[RedbUnique]` property also releases the key of the value it replaced; for one already
+  applied, `RecomputeUniqueAsync` rebuilds the keys. Packages: `redb.Core.Pro`.
+- **A text in a Pro migration keeps every alphabet on SQL Server.** The characters outside the code page of the database
+  were stored as `?`: if you ran a `ComputedFrom` with such a text, check that property's data. Packages: `redb.Core.Pro`, `redb.Core`, `redb.MSSql`.
+- **A list read by id, by name or with all lists carries its `Alias`.** The alias was written but never read back:
+  `GetListAsync`, `GetListByNameAsync` and `GetAllListsAsync` returned it as null, so a list read and saved again had
+  its alias erased. Set the alias again on lists saved that way. Packages: `redb.Postgres`, `redb.MSSql`, `redb.SQLite`.
+- **A `Contains` filter over a list of doubles, decimals or dates finds every listed value on SQLite.** Some values were
+  read one unit in the last place off and their objects were missed. A NaN in such a list is refused with
+  `NotSupportedException`, as SQLite refuses it in a parameter. Packages: `redb.SQLite`, `redb.SQLite.Pro`.
+- **The README examples resolve `IRedbService` from a scope.** They took it from the host's root provider
+  (`app.Services.GetRequiredService<IRedbService>()`), which fails in the Development environment: the service is
+  scoped. The examples now open a scope (`app.Services.CreateAsyncScope()`) and resolve the service from
+  `scope.ServiceProvider` — in `README.md`, `README-PRO.md`, `src/redb.Core/README.md` and
+  `src/redb.SQLite.Pro/README.md`, whose `RedbBootstrap` takes an `IServiceScopeFactory`. Code that already resolves
+  from a scope needs no change.
+
 ## [4.7.9] — 2026-12-09
 
 ### Changed

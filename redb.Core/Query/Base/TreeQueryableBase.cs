@@ -830,41 +830,96 @@ public class TreeQueryableBase<TProps> : RedbQueryable<TProps>
     }
 
     /// <summary>
-    /// Parse level condition (e.g.: level => level &gt; 2)
+    /// The bounds of a level condition: comparisons of the level with a value (==, &lt;, &lt;=, &gt;, &gt;=) on either
+    /// side, joined by &amp;&amp;. The value is read as C# reads it (a variable, a field, an expression of them); a value
+    /// on the left turns the operator. Two bounds with one operator keep the stricter one. Anything else is refused.
     /// </summary>
-    private Dictionary<string, object> ParseLevelCondition(Expression<Func<int, bool>> levelCondition)
+    private static Dictionary<string, object> ParseLevelCondition(Expression<Func<int, bool>> levelCondition)
     {
-        // Simplified parsing - analyze lambda body
-        if (levelCondition.Body is BinaryExpression binary)
+        var bounds = new Dictionary<string, object>();
+        AddLevelBounds(levelCondition.Body, levelCondition.Parameters[0], bounds, levelCondition.Body);
+        return bounds;
+    }
+
+    private static void AddLevelBounds(Expression node, ParameterExpression level, Dictionary<string, object> bounds, Expression condition)
+    {
+        if (node is BinaryExpression { NodeType: ExpressionType.AndAlso } both)
         {
-            switch (binary.NodeType)
-            {
-                case ExpressionType.GreaterThan:
-                    if (binary.Right is ConstantExpression gtConstant)
-                        return new Dictionary<string, object> { ["$gt"] = gtConstant.Value! };
-                    break;
-                case ExpressionType.LessThan:
-                    if (binary.Right is ConstantExpression ltConstant)
-                        return new Dictionary<string, object> { ["$lt"] = ltConstant.Value! };
-                    break;
-                case ExpressionType.GreaterThanOrEqual:
-                    if (binary.Right is ConstantExpression gteConstant)
-                        return new Dictionary<string, object> { ["$gte"] = gteConstant.Value! };
-                    break;
-                case ExpressionType.LessThanOrEqual:
-                    if (binary.Right is ConstantExpression lteConstant)
-                        return new Dictionary<string, object> { ["$lte"] = lteConstant.Value! };
-                    break;
-                case ExpressionType.Equal:
-                    if (binary.Right is ConstantExpression eqConstant)
-                        return new Dictionary<string, object> { ["$eq"] = eqConstant.Value! };
-                    break;
-            }
+            AddLevelBounds(both.Left, level, bounds, condition);
+            AddLevelBounds(both.Right, level, bounds, condition);
+            return;
         }
 
-        // Fallback - return equality 0 (root level)
-        return new Dictionary<string, object> { ["$eq"] = 0 };
+        if (node is not BinaryExpression
+            {
+                NodeType: ExpressionType.Equal or ExpressionType.GreaterThan or ExpressionType.GreaterThanOrEqual
+                    or ExpressionType.LessThan or ExpressionType.LessThanOrEqual
+            } comparison)
+            throw RefuseLevelCondition(condition);
+
+        var levelOnLeft = StripConvert(comparison.Left) == level;
+        var other = levelOnLeft ? comparison.Right : comparison.Left;
+        if (!levelOnLeft && StripConvert(comparison.Right) != level || ReadsLevel(other, level))
+            throw RefuseLevelCondition(condition);
+
+        var value = Expression.Lambda<Func<object?>>(Expression.Convert(other, typeof(object))).Compile()()
+            ?? throw new NotSupportedException(
+                $"WhereLevel: '{condition}' compares the level with a variable that holds no value; give it a level.");
+        var bound = Convert.ToInt32(value);
+
+        var key = (comparison.NodeType, levelOnLeft) switch
+        {
+            (ExpressionType.Equal, _) => "$eq",
+            (ExpressionType.GreaterThan, true) or (ExpressionType.LessThan, false) => "$gt",
+            (ExpressionType.GreaterThanOrEqual, true) or (ExpressionType.LessThanOrEqual, false) => "$gte",
+            (ExpressionType.LessThan, true) or (ExpressionType.GreaterThan, false) => "$lt",
+            _ => "$lte"
+        };
+
+        if (bounds.TryGetValue(key, out var earlier))
+        {
+            var previous = (int)earlier;
+            bound = key switch
+            {
+                "$gt" or "$gte" => Math.Max(previous, bound),
+                "$lt" or "$lte" => Math.Min(previous, bound),
+                _ when previous == bound => bound,
+                _ => throw new NotSupportedException(
+                    $"WhereLevel: '{condition}' asks for two different levels at once, which no node has.")
+            };
+        }
+        bounds[key] = bound;
+
+        static Expression StripConvert(Expression e)
+        {
+            while (e is UnaryExpression { NodeType: ExpressionType.Convert or ExpressionType.ConvertChecked } convert)
+                e = convert.Operand;
+            return e;
+        }
     }
+
+    private static bool ReadsLevel(Expression expression, ParameterExpression level)
+    {
+        var finder = new LevelReadFinder(level);
+        finder.Visit(expression);
+        return finder.Found;
+    }
+
+    private sealed class LevelReadFinder(ParameterExpression level) : ExpressionVisitor
+    {
+        public bool Found { get; private set; }
+
+        protected override Expression VisitParameter(ParameterExpression node)
+        {
+            Found |= node == level;
+            return node;
+        }
+    }
+
+    private static NotSupportedException RefuseLevelCondition(Expression condition) => new(
+        $"WhereLevel: '{condition}' is not a level condition it reads. It reads the level compared with a value " +
+        "(==, <, <=, >, >=, the value on either side) and such comparisons joined by &&, for example " +
+        "level => level >= 1 && level <= 3; for one level use WhereLevel(int).");
 
     /// <summary>
     /// Establish Parent/Children relationships between loaded objects

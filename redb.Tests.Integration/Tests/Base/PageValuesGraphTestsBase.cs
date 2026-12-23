@@ -49,6 +49,7 @@ public abstract class PageValuesGraphTestsBase
         },
         ByCode = new Dictionary<string, PageGraphLine>
         {
+            [""] = new() { Code = $"dict-empty-{tag}", Inner = new PageGraphInner { Level = 4, Note = $"dict-inner-empty-{tag}" } },
             ["b"] = new() { Code = $"dict-b-{tag}", Inner = new PageGraphInner { Level = 2, Note = $"dict-inner-b-{tag}" } },
             ["a"] = new() { Code = $"dict-a-{tag}", Parts = new List<PageGraphInner> { new() { Level = 3, Note = $"dict-part-{tag}" } } },
         },

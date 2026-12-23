@@ -93,6 +93,12 @@ public interface ISqlDialect
     /// Format DateTimeOffset as SQL literal. PostgreSQL: '...'::timestamptz, MSSQL: '...' (parsed natively)
     /// </summary>
     string FormatDateTimeOffsetLiteral(DateTimeOffset dto);
+
+    /// <summary>
+    /// Format a string as SQL literal for the _String column: single quotes, a quote inside doubled. SQL Server
+    /// prefixes N, or every character outside the database code page is stored as '?'.
+    /// </summary>
+    string FormatStringLiteral(string value) => "'" + value.Replace("'", "''") + "'";
     
     // ============================================================
     // === ROLES SQL ===

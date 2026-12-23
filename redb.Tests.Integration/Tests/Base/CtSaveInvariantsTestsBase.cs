@@ -226,6 +226,37 @@ public abstract class CtSaveInvariantsTestsBase : IAsyncLifetime
         });
     }
 
+    /// <summary>An empty string is a key like any other: the entry loads and a change under it is written.</summary>
+    [Fact]
+    public async Task AnEmptyStringAsAKey_IsLoaded_AndItsChangeIsSaved()
+    {
+        var id = await SeedAsync(new CtProbeProps { Dict = new() { [""] = "one", ["k"] = "kept" } });
+        var loaded = await Redb.LoadAsync<CtProbeProps>(id, depth: 2);
+        loaded!.Props.Dict.Should().BeEquivalentTo(new Dictionary<string, string> { [""] = "one", ["k"] = "kept" });
+        loaded.Props.Dict![""] = "two";
+        await Redb.SaveAsync(loaded);
+        var reloaded = await Redb.LoadAsync<CtProbeProps>(id, depth: 2);
+        reloaded!.Props.Dict.Should().BeEquivalentTo(new Dictionary<string, string> { [""] = "two", ["k"] = "kept" });
+        await AssertResaveIsZeroDiffAsync(id);
+
+        await Redb.SyncSchemeAsync<PageGraphProps>();
+        var graphId = await Redb.SaveAsync(new RedbObject<PageGraphProps>
+        {
+            name = "ct-empty-key",
+            Props = new PageGraphProps
+            {
+                ByCode = new() { [""] = new PageGraphLine { Code = "one" }, ["k"] = new PageGraphLine { Code = "kept" } },
+            },
+        });
+        var graph = await Redb.LoadAsync<PageGraphProps>(graphId);
+        graph!.Props.ByCode![""].Code = "two";
+        await Redb.SaveAsync(graph);
+        var after = await Redb.LoadAsync<PageGraphProps>(graphId);
+        after!.Props.ByCode.Should().HaveCount(2);
+        after.Props.ByCode![""].Code.Should().Be("two");
+        after.Props.ByCode["k"].Code.Should().Be("kept");
+    }
+
 
     private async Task<RedbObject<CtProbeChildProps>> SeedChildAsync(string tag)
     {

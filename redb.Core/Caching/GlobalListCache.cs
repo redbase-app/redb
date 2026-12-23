@@ -243,13 +243,17 @@ namespace redb.Core.Caching
         
         /// <summary>
         /// Invalidate list and its items.
+        /// The name entries are found by the list id, not by the name: the cache hands out the stored
+        /// instance, so a caller who renamed it has already changed the name it was stored under.
         /// </summary>
         public void InvalidateList(long listId)
         {
             var cache = GetCache();
-            if (cache.ListsById.TryRemove(listId, out var listEntry))
+            cache.ListsById.TryRemove(listId, out _);
+            foreach (var pair in cache.ListsByName)
             {
-                cache.ListsByName.TryRemove(listEntry.Value.Name, out _);
+                if (pair.Value.Value.Id == listId)
+                    cache.ListsByName.TryRemove(pair);
             }
             InvalidateListItems(listId);
         }
