@@ -41,7 +41,8 @@ using redb.Postgres.Extensions;
 builder.Services.AddRedb(options => options
     .UsePostgres("Host=localhost;Database=mydb;Username=postgres;Password=pass"));
 
-var redb = app.Services.GetRequiredService<IRedbService>();
+await using var scope = app.Services.CreateAsyncScope();
+var redb = scope.ServiceProvider.GetRequiredService<IRedbService>();
 await redb.InitializeAsync();
 await redb.SyncSchemeAsync<EmployeeProps>();
 

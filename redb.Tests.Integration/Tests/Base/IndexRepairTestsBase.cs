@@ -27,6 +27,13 @@ public abstract class IndexRepairTestsBase
     /// <summary>Creates an index of the given name over another column of <c>_objects</c>.</summary>
     protected abstract string CreateOtherIndexSql(string index);
 
+    /// <summary>
+    /// Takes a fresh database back to a schema older than this build: it states an older version, and where the engine
+    /// lets the test drop it, lacks <c>_objects._value_unique</c> and its index, as a database of 3.x before its first
+    /// start on this one.
+    /// </summary>
+    protected abstract string[] MakeSchemaOlderSql { get; }
+
     private const string Dropped = "IX__values__array_key";
     private const string Redefined = "IX__objects__name";
 
@@ -122,6 +129,42 @@ public abstract class IndexRepairTestsBase
             again.Built.Should().Equal([PlaceIndex], "with the copy gone the index is built");
             again.Duplicates.Should().BeEmpty();
             (await redb.CheckBaseIndexesAsync()).IsClean.Should().BeTrue();
+        }
+        finally
+        {
+            await DropDatabaseAsync(name);
+        }
+    }
+
+    /// <summary>
+    /// On a database whose schema is behind this build, the check and the repair ask for the upgrade before any statement
+    /// of their own; the repair used to fail on a column the old schema lacks with the raw error of the engine.
+    /// </summary>
+    [Fact]
+    public async Task OnASchemaBehindThisBuild_CheckAndRepair_AskForTheUpgradeFirst()
+    {
+        var name = $"redb_idxold_{Guid.NewGuid():N}"[..24];
+        var connectionString = await CreateDatabaseAsync(name);
+        try
+        {
+            await using (var sp = Build(connectionString, null))
+            {
+                await sp.GetRequiredService<IRedbService>().InitializeAsync(ensureCreated: true);
+                var context = sp.GetRequiredService<IRedbContext>();
+                foreach (var statement in MakeSchemaOlderSql)
+                    await context.ExecuteAsync(statement);
+            }
+
+            await using (var sp = Build(connectionString, null))
+            {
+                var redb = sp.GetRequiredService<IRedbService>();
+                var check = async () => await redb.CheckBaseIndexesAsync();
+                (await check.Should().ThrowAsync<redb.Core.Exceptions.RedbSchemaOutdatedException>())
+                    .Which.Message.Should().Contain("Nothing was changed").And.Contain("up to date first");
+                var repair = async () => await redb.RepairBaseIndexesAsync(allowOffline: true);
+                (await repair.Should().ThrowAsync<redb.Core.Exceptions.RedbSchemaOutdatedException>())
+                    .Which.Message.Should().Contain("up to date first");
+            }
         }
         finally
         {

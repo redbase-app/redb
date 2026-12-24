@@ -20,6 +20,14 @@ public class HashCanonProbeProps
     public List<HashCanonPair>? Items { get; set; }
 }
 
+/// <summary>Probe scheme with dictionaries of a simple and of a class value.</summary>
+[RedbScheme(Name = "HashCanonPairsProbe")]
+public class HashCanonPairsProps
+{
+    public Dictionary<string, string>? Dict { get; set; }
+    public Dictionary<string, HashCanonPair>? Pairs { get; set; }
+}
+
 /// <summary>A class value with two strings: a nested class and an element of a class collection.</summary>
 public class HashCanonPair
 {

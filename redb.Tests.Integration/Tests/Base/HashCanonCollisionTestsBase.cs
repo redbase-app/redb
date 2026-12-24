@@ -25,7 +25,7 @@ public abstract class HashCanonCollisionTestsBase : IAsyncLifetime
 
     private async Task ResetAsync()
     {
-        foreach (var scheme in new[] { "HashCanonProbe", "HashCanonClassKeyProbe", "HashCanonTupleKeyProbe" })
+        foreach (var scheme in new[] { "HashCanonProbe", "HashCanonPairsProbe", "HashCanonClassKeyProbe", "HashCanonTupleKeyProbe" })
             await Redb.Context.ExecuteAsync(
                 $"DELETE FROM _objects WHERE _id_scheme IN (SELECT _id FROM _schemes WHERE _name = '{scheme}')");
     }
@@ -158,6 +158,24 @@ public abstract class HashCanonCollisionTestsBase : IAsyncLifetime
             p => p.Dict = new() { ["a"] = "null" });
 
         after.Props.Dict.Should().Equal(new Dictionary<string, string> { ["a"] = "null" });
+    }
+
+    [Fact]
+    public async Task AnEmptyStringAsAKey_IsLoaded_AndItsChangeIsSaved()
+    {
+        var after = await SaveEditLoadAsync(
+            new HashCanonPairsProps
+            {
+                Dict = new() { [""] = "one", ["k"] = "kept" },
+                Pairs = new() { [""] = new HashCanonPair { A = "a", B = "b" }, ["k"] = new HashCanonPair { A = "kept" } },
+            },
+            p => { p.Dict![""] = "two"; p.Pairs![""].B = "c"; });
+
+        after.Props.Dict.Should().BeEquivalentTo(new Dictionary<string, string> { [""] = "two", ["k"] = "kept" });
+        after.Props.Pairs.Should().BeEquivalentTo(new Dictionary<string, HashCanonPair>
+        {
+            [""] = new() { A = "a", B = "c" }, ["k"] = new() { A = "kept" },
+        });
     }
 
     [Fact]

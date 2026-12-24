@@ -137,6 +137,43 @@ public class PostgresExportForeignKeyTests : IAsyncLifetime
             "a reference the file holds both ends of passes the check, whatever the order of the rows");
     }
 
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    public async Task AnImportWithCleaning_StopsAtATableNotOfRedb_ThatReferencesOne_AndEmptiesNothing(int parallelism)
+    {
+        var source = await NewTargetWithOneObjectAsync();
+        var file = await ExportAsync(source, null);
+        var target = await NewTargetWithOneObjectAsync();
+        // One table references an object, another references only that table: a cascade reaches both.
+        await ExecuteAsync(target, """
+            CREATE TABLE customer_notes (id bigint PRIMARY KEY, object_id bigint,
+                CONSTRAINT fk_customer_notes_object FOREIGN KEY (object_id) REFERENCES _objects (_id));
+            INSERT INTO customer_notes SELECT 1, min(_id) FROM _objects;
+            CREATE TABLE customer_note_lines (id bigint PRIMARY KEY, note_id bigint NOT NULL REFERENCES customer_notes (id));
+            INSERT INTO customer_note_lines VALUES (1, 1), (2, 1);
+            """);
+        var objects = await ScalarAsync(target, "SELECT count(*) FROM _objects");
+
+        var thrown = await Record.ExceptionAsync(() => ImportAsync(target, file, parallelism));
+
+        (await ScalarAsync(target, "SELECT count(*) FROM customer_notes")).Should().Be(1, "the table is not of redb");
+        (await ScalarAsync(target, "SELECT count(*) FROM customer_note_lines")).Should().Be(2, "the table is not of redb");
+        thrown.Should().BeOfType<InvalidOperationException>().Which.Message.Should()
+            .Contain("public.customer_notes (key fk_customer_notes_object to _objects)")
+            .And.NotContain("customer_note_lines", "that table references nothing the cleaning empties")
+            .And.Contain("Nothing was imported; the database is unchanged.");
+        (await ScalarAsync(target, "SELECT count(*) FROM _objects")).Should().Be(objects);
+        (await ScalarAsync(target, "SELECT count(*) FROM _objects WHERE _name = 'already-here'")).Should().Be(1);
+
+        // What the message asks for: without the key the import runs and the rows stay.
+        await ExecuteAsync(target, "ALTER TABLE customer_notes DROP CONSTRAINT fk_customer_notes_object");
+        await ImportAsync(target, file, parallelism);
+        (await ScalarAsync(target, "SELECT count(*) FROM customer_notes")).Should().Be(1);
+        (await ScalarAsync(target, "SELECT count(*) FROM customer_note_lines")).Should().Be(2);
+        (await ScalarAsync(target, "SELECT count(*) FROM _objects WHERE _name = 'already-here'")).Should().Be(1);
+    }
+
     /// <summary>Exports a database whose one object points at a parent that is not there.</summary>
     private async Task<(string File, long ChildId)> ExportWithMissingParentAsync()
     {

@@ -206,7 +206,8 @@ namespace redb.Core.Providers.Base
                         ValueNumeric = obj.ValueNumeric,
                         ValueDatetime = obj.ValueDatetime,
                         ValueBytes = obj.ValueBytes,
-                        Note = obj.Note
+                        Note = obj.Note,
+                        ValueUnique = obj.ValueUnique
                     };
 
                     if (_configuration.AutoSetModifyDate)

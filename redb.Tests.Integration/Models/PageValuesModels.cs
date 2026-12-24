@@ -14,6 +14,7 @@ public class PageGraphProps
     public PageGraphLine? Head { get; set; }
     public List<PageGraphLine?>? Lines { get; set; }
     public Dictionary<string, PageGraphLine>? ByCode { get; set; }
+    public Dictionary<string, string>? Notes { get; set; }
     public List<int>? Numbers { get; set; }
     public List<string>? Empty { get; set; }
     public List<string>? Missing { get; set; }

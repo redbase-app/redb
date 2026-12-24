@@ -12,15 +12,15 @@
 
     <!-- One place for the RedBase version. The module runs in the redb-identity-full image of the same
          release (deploy/docker-compose.yml): keep the two in step. -->
-    <RedbVersion>4.8.1</RedbVersion>
+    <RedbVersion>4.8.2</RedbVersion>
     <!-- Versions live in these files: the project is created where no central Directory.Packages.props applies. -->
     <ManagePackageVersionsCentrally>false</ManagePackageVersionsCentrally>
   </PropertyGroup>
 
   <!-- ASP.NET Core packages of the web server follow its framework: each line is the latest patch of its major. -->
   <PropertyGroup>
-    <AspNetCoreVersion Condition="'$(WebTargetFramework)' == 'net11.0'">11.0.0</AspNetCoreVersion>
-    <AspNetCoreVersion Condition="'$(AspNetCoreVersion)' == ''">10.0.15</AspNetCoreVersion>
+    <AspNetCoreVersion Condition="'$(WebTargetFramework)' == 'net11.0'">11.0.1</AspNetCoreVersion>
+    <AspNetCoreVersion Condition="'$(AspNetCoreVersion)' == ''">10.0.16</AspNetCoreVersion>
   </PropertyGroup>
 
 </Project>

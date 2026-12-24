@@ -160,6 +160,8 @@ namespace redb.Core.Models
                         + (Actual.IsUnique ? " UNIQUE" : "");
             if (Serves.Length > 0)
                 text += $"; serves {Serves}";
+            if (State == RedbIndexState.Differs && Actual != null && RedbIndexComparer.DiffersOnlyByDateModify(Expected, Actual))
+                text += "; the old shape with _date_modify, rebuilt by sql/maintenance/rebuild_objects_indexes_without_date_modify.sql";
             return text;
         }
     }
@@ -277,5 +279,36 @@ namespace redb.Core.Models
                    .SequenceEqual(actual.IncludedColumns.Select(Norm).OrderBy(c => c, StringComparer.Ordinal));
 
         private static string Norm(string column) => column.Trim().Trim('"', '[', ']').ToLowerInvariant();
+
+        /// <summary>The three _objects indexes that carried _date_modify before the provider scripts dropped it.</summary>
+        private static readonly HashSet<string> DateModifyIndexes = new(StringComparer.OrdinalIgnoreCase)
+        {
+            "IX__objects__parent_id_descendant_lookup",
+            "IX__objects__scheme_parent_date_create",
+            "IX__objects__scheme_parent_owner",
+        };
+
+        /// <summary>
+        /// True for one of <see cref="DateModifyIndexes"/> whose found shape is the expected one with _date_modify added,
+        /// in INCLUDE (PostgreSQL, SQL Server) or in the key (SQLite): the shape of a database created before the change.
+        /// </summary>
+        internal static bool DiffersOnlyByDateModify(RedbExpectedIndex expected, RedbIndexShape actual)
+        {
+            const string column = "_date_modify";
+            if (!DateModifyIndexes.Contains(expected.Name))
+                return false;
+            if (!actual.KeyColumns.Concat(actual.IncludedColumns).Any(c => Norm(c) == column))
+                return false;
+            var without = new RedbIndexShape
+            {
+                Name = actual.Name,
+                Table = actual.Table,
+                IsUnique = actual.IsUnique,
+                KeyColumns = actual.KeyColumns.Where(c => Norm(c) != column).ToList(),
+                IncludedColumns = actual.IncludedColumns.Where(c => Norm(c) != column).ToList(),
+                IsValid = actual.IsValid,
+            };
+            return SameShape(expected, without);
+        }
     }
 }

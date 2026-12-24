@@ -172,6 +172,9 @@ an older one stops with `RedbSchemaOutdatedException` (upgrade it as above, then
 when it states that it serves this version and stops with `RedbSchemaNewerException` otherwise. A database without the
 redb schema is told to get one with `redb init` first.
 
+`--clean` empties redb tables only. On PostgreSQL the import stops before it changes anything when a table of yours has
+a foreign key to a redb table, and names the table and the key: drop the key, import, create it again.
+
 With `--parallel` the rows are committed as they are loaded. The steps after the load (the id sequence, the index
 rebuild, the constraints) are each attempted; if any of them fails, the import exits with a non-zero code and its
 message lists every failed step. A script that runs the CLI must check the exit code, then run the import again with

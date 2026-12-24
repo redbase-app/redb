@@ -1023,8 +1023,8 @@ public class PostgreSqlDialect : ISqlDialect
         "SELECT _id as Id FROM _objects WHERE _id = ANY($1)";
 
     public string ObjectStorage_SelectExistingCreateDates() =>
-        "SELECT o._id as Id, o._date_create as DateCreate, s._structure_hash as SchemeHash, s._id as SchemeId FROM _objects o JOIN _schemes s ON s._id = o._id_scheme WHERE o._id = ANY($1) " +
-        "UNION ALL SELECT 0, NULL, s._structure_hash, s._id FROM _schemes s WHERE s._id = ANY($2)";
+        "SELECT o._id as Id, o._date_create as DateCreate, s._structure_hash as SchemeHash, s._id as SchemeId, o._hash as ObjectHash FROM _objects o JOIN _schemes s ON s._id = o._id_scheme WHERE o._id = ANY($1) " +
+        "UNION ALL SELECT 0, NULL, s._structure_hash, s._id, NULL FROM _schemes s WHERE s._id = ANY($2)";
 
     public string ObjectStorage_SelectIdHashPairs() =>
         "SELECT _id as Id, _hash as Hash FROM _objects WHERE _id = ANY($1)";
@@ -1047,13 +1047,13 @@ public class PostgreSqlDialect : ISqlDialect
     // ============================================================
 
     public string Lists_SelectById() =>
-        "SELECT _id, _name FROM _lists WHERE _id = $1";
+        "SELECT _id, _name, _alias FROM _lists WHERE _id = $1";
 
     public string Lists_SelectByName() =>
-        "SELECT _id, _name FROM _lists WHERE _name = $1";
+        "SELECT _id, _name, _alias FROM _lists WHERE _name = $1";
 
     public string Lists_SelectAll() =>
-        "SELECT _id, _name FROM _lists ORDER BY _name";
+        "SELECT _id, _name, _alias FROM _lists ORDER BY _name";
 
     public string Lists_Insert() =>
         "INSERT INTO _lists (_id, _name, _alias) VALUES ($1, $2, $3)";

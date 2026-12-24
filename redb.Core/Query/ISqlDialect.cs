@@ -1053,7 +1053,9 @@ public interface ISqlDialect
     /// <summary>
     /// SELECT id + stored creation date of existing objects, then one row per listed scheme.
     /// Params: $1=objectIds (array), $2=schemeIds (array).
-    /// Returns: Id, DateCreate, SchemeHash, SchemeId. An object row carries its scheme's structure hash; a scheme row
+    /// Returns: Id, DateCreate, SchemeHash, SchemeId, ObjectHash. An object row carries its scheme's structure hash and its
+    /// own _hash (NULL on a scheme row; a dialect that leaves the column out turns the ChangeTracking hash shortcut off
+    /// for the save, which then diffs every object); a scheme row
     /// has Id 0 and DateCreate NULL, so a save of new objects only still learns the hash of every scheme it writes.
     /// The save strategies take the existing ids from it and hand the stored creation date back to the saved object:
     /// an update never rewrites _date_create.

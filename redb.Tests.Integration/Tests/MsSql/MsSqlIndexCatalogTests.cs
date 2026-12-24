@@ -98,4 +98,7 @@ public class MsSqlIndexRepairTests : IndexRepairTestsBase
     protected override string DropIndexSql(string table, string index) => $"DROP INDEX [{index}] ON [dbo].[{table}]";
 
     protected override string CreateOtherIndexSql(string index) => $"CREATE INDEX [{index}] ON [dbo].[_objects] ([_date_create])";
+
+    protected override string[] MakeSchemaOlderSql =>
+        ["ALTER FUNCTION dbo.pvt_module_version() RETURNS nvarchar(50) WITH SCHEMABINDING AS BEGIN RETURN N'0.0.1' END"];
 }

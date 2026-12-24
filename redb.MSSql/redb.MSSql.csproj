@@ -19,6 +19,8 @@
   
   <ItemGroup>
     <None Include="$(RedbDbRoot)README.md" Pack="true" PackagePath="\" />
+    <!-- Scripts an operator runs by hand (nothing runs them); shipped as plain files under sql/maintenance/ of the package. -->
+    <None Include="sql\maintenance\*.sql" Pack="true" PackagePath="sql/maintenance/" />
   </ItemGroup>
 
   <ItemGroup>

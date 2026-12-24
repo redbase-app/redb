@@ -100,6 +100,9 @@ namespace redb.Core.Providers.Base
             /// <summary>The structure hash of the scheme as stored now; null from a dialect that does not read it.</summary>
             public Guid? SchemeHash { get; set; }
 
+            /// <summary>The object's stored hash, read under the object locks; null on a scheme row.</summary>
+            public Guid? ObjectHash { get; set; }
+
             public long SchemeId { get; set; }
         }
 
@@ -164,9 +167,39 @@ namespace redb.Core.Providers.Base
         /// A scheme of the save was changed by another process since this one cached it, and was read again before
         /// anything was written: the save builds its value rows again from the current structures and runs once more.
         /// The check is the first statement of each strategy, after the object locks only.
+        /// The same statement ends the ChangeTracking hash shortcut when an object it skips was saved by someone else
+        /// after the save read the hashes: the rows are then built for every object (<see cref="HashShortcutBroken"/>).
         /// </summary>
-        private sealed class SchemeReadAgainException : Exception
+        private sealed class SchemeReadAgainException(bool hashShortcutBroken = false) : Exception
         {
+            public bool HashShortcutBroken { get; } = hashShortcutBroken;
+        }
+
+        /// <summary>
+        /// The objects the ChangeTracking hash shortcut leaves out of the value rows of the running save, or null. The
+        /// shortcut is decided from the hashes read before the transaction; the existing-objects query under the object
+        /// locks checks it again.
+        /// </summary>
+        private ISet<long>? _hashShortcutIds;
+
+        /// <summary>
+        /// Whether an object the hash shortcut skips no longer carries, under the lock, the hash its decision was made on:
+        /// another save of it committed in between (or deleted it). Its values were not built, so the shortcut cannot
+        /// stand: writing its row with the old hash over the other save's values left a hash that did not describe the
+        /// stored content.
+        /// </summary>
+        private bool HashShortcutBroken(List<IRedbObject> objects, List<IdDateCreateRow> rows)
+        {
+            var skipped = _hashShortcutIds;
+            if (skipped == null || skipped.Count == 0) return false;
+            var storedHash = rows.ToDictionary(r => r.Id, r => r.ObjectHash);
+            foreach (var obj in objects)
+            {
+                if (!skipped.Contains(obj.Id)) continue;
+                if (!storedHash.TryGetValue(obj.Id, out var hash) || hash != obj.Hash)
+                    return true;
+            }
+            return false;
         }
 
         /// <summary>How many times one save builds its rows again after a scheme changed under it.</summary>
@@ -215,9 +248,10 @@ namespace redb.Core.Providers.Base
             var (rows, hashByScheme) = await SelectExistingAndSchemeHashesAsync(ids, objects, cancellationToken);
             RefuseOtherSchemeObjects(objects, rows);
             var createdById = rows.ToDictionary(r => r.Id, r => r.DateCreate!.Value);
+            var shortcutBroken = HashShortcutBroken(objects, rows);
             // The value rows of this save were built from the trees of the schemes as they were cached: built again.
-            if (await RefreshStaleSchemesAsync(objects, hashByScheme, cancellationToken))
-                throw new SchemeReadAgainException();
+            if (await RefreshStaleSchemesAsync(objects, hashByScheme, cancellationToken) || shortcutBroken)
+                throw new SchemeReadAgainException(shortcutBroken);
             foreach (var obj in objects)
             {
                 if (createdById.TryGetValue(obj.Id, out var dateCreate))
@@ -264,6 +298,7 @@ namespace redb.Core.Providers.Base
             finally
             {
                 _createdBySave = null;
+                _hashShortcutIds = null;
                 System.Threading.Interlocked.Exchange(ref _saveOperationInFlight, 0);
             }
         }
@@ -567,11 +602,13 @@ namespace redb.Core.Providers.Base
 
             // A scheme another process changed since this one cached it is noticed by the first statement of the strategy,
             // before anything is written (RefreshStaleSchemesAsync): the rows are then built again from the scheme
-            // as read now, and the strategy runs once more.
+            // as read now, and the strategy runs once more. The same statement checks the hash shortcut under the lock.
+            var hashShortcutDropped = false;
             for (var readAgain = 0; ; readAgain++)
             {
                 try
                 {
+                    _hashShortcutIds = ctUnchangedByHash;
                     await ProcessAllObjectsPropertiesRecursively(allObjectsToSave, allValuesToSave, ctUnchangedByHash, cancellationToken);
 
                     // === PHASE 4: STRATEGY SELECTION AND TRANSACTIONAL SAVE ===
@@ -665,9 +702,17 @@ namespace redb.Core.Providers.Base
                     }
                     break;
                 }
-                catch (SchemeReadAgainException)
+                catch (SchemeReadAgainException ex)
                 {
-                    if (readAgain >= SchemeReadAgainLimit)
+                    // The hash shortcut is given up once and for the whole save: every object builds its rows and goes
+                    // through the diff against the values read under the lock. That pass is not a scheme change.
+                    if (ex.HashShortcutBroken && ctUnchangedByHash != null)
+                    {
+                        ctUnchangedByHash = null;
+                        _hashShortcutIds = null;
+                        hashShortcutDropped = true;
+                    }
+                    if (readAgain >= SchemeReadAgainLimit + (hashShortcutDropped ? 1 : 0))
                         throw new InvalidOperationException(
                             $"A scheme of this save kept changing during the save ({readAgain + 1} times, another process synchronising it); nothing was written.");
                     allValuesToSave.Clear();
@@ -1002,6 +1047,10 @@ namespace redb.Core.Providers.Base
             var partial = new List<(ClassStructures Classes, List<long> Ids)>();
             foreach (var group in existingObjects.GroupBy(o => (o.SchemeId, Type: o.GetType())))
             {
+                // Saved without Props (a process that lacks the class loads it so): the header only, its values and their
+                // keys stay. Deleting them as for a class that knows no field lost every value of the object.
+                if (Utils.RedbObjectTypes.GenericOf(group.Key.Type) == null)
+                    continue;
                 var classStructures = await ClassStructuresOfAsync(group.First(), cancellationToken);
                 var ids = group.Select(o => o.Id).Distinct().ToList();
                 if (classStructures is not { AnyUnknown: true })

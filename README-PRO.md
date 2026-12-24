@@ -73,7 +73,8 @@ builder.Services.AddRedbPro(options => options
     }));
 
 var app = builder.Build();
-var redb = app.Services.GetRequiredService<IRedbService>();
+await using var scope = app.Services.CreateAsyncScope();
+var redb = scope.ServiceProvider.GetRequiredService<IRedbService>();
 await redb.InitializeAsync();
 
 var results = await redb.Query<EmployeeProps>()

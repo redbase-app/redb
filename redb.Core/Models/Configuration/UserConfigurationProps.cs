@@ -9,7 +9,9 @@ namespace redb.Core.Models.Configuration
     /// All fields are nullable - null means "not overridden, take from higher configuration"
     /// Priority chain: RedbServiceConfiguration (sys) -> Default User Config -> Role Config -> User Config
     /// </summary>
-    [RedbScheme("User configuration")]
+    // Version 1: EnableLazyLoadingForProps left the class in 4.0, and a database upgraded from 3.x still holds it. An
+    // equal version only keeps such a field and warns at every start; the higher one lets the sync delete it.
+    [RedbScheme("User configuration", Version = 1)]
     [System.Obsolete(RedbDeprecation.UserConfiguration)]
     public class UserConfigurationProps
     {

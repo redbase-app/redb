@@ -1,5 +1,5 @@
 # Assemblies the redb.Tsak worker already provides: /app/*.dll and /app/Libs/shared/*.dll of
-# redb-tsak-worker:4.8.1, and the assemblies of the ASP.NET Core shared framework of its base image that this
+# redb-tsak-worker:4.8.2, and the assemblies of the ASP.NET Core shared framework of its base image that this
 # list carries (Microsoft.Extensions.*, System.Diagnostics.EventLog, System.Security.Cryptography.Pkcs). The
 # worker binds those from /usr/share/dotnet/shared: since 4.8 the SDK publishes no copy of them into /app, and a
 # copy inside a module would give ILogger, IConfiguration or IOptions a second type identity. A module

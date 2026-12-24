@@ -648,6 +648,21 @@ public class RedbService : RedbServiceBase
         await KeepPlannerStatisticsAsync();
     }
 
+    /// <summary>A file is behind when its <c>PRAGMA user_version</c> is below <see cref="SchemaVersion"/>.</summary>
+    protected override async Task<(string? Deployed, string Required)?> OutdatedSchemaAsync(CancellationToken cancellationToken)
+    {
+        var fileVersion = await Context.ExecuteScalarAsync<long>("PRAGMA user_version", Array.Empty<object>(), cancellationToken);
+        return fileVersion < SchemaVersion
+            ? (fileVersion.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                SchemaVersion.ToString(System.Globalization.CultureInfo.InvariantCulture))
+            : null;
+    }
+
+    /// <inheritdoc />
+    protected override string SchemaUpgradeAdvice =>
+        "Bring the file up to date first: open it once with an application of this redb version, or run "
+        + "`redb init --provider sqlite` of the same version, then check or repair the indexes again.";
+
     /// <summary>Value rows from which a file without planner statistics is analyzed at start-up.</summary>
     internal const int PlannerStatisticsThreshold = 10_000;
 

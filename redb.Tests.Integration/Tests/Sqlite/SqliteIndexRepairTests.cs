@@ -40,4 +40,12 @@ public class SqliteIndexRepairTests : IndexRepairTestsBase
     protected override string DropIndexSql(string table, string index) => $"DROP INDEX \"{index}\"";
 
     protected override string CreateOtherIndexSql(string index) => $"CREATE INDEX \"{index}\" ON _objects (_note)";
+
+    // Schema version 2 is the last one before _objects._value_unique (step 3 of the SQLite schema upgrades).
+    protected override string[] MakeSchemaOlderSql =>
+    [
+        "DROP INDEX \"UIX__objects__scheme_unique\"",
+        "ALTER TABLE _objects DROP COLUMN _value_unique",
+        "PRAGMA user_version = 2",
+    ];
 }

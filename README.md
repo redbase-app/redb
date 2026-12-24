@@ -180,7 +180,8 @@ builder.Services.AddRedbPro(options => options
 var app = builder.Build();
 
 // Initialize and sync schemes
-var redb = app.Services.GetRequiredService<IRedbService>();
+await using var scope = app.Services.CreateAsyncScope();
+var redb = scope.ServiceProvider.GetRequiredService<IRedbService>();
 await redb.InitializeAsync();
 await redb.SyncSchemeAsync<EmployeeProps>();
 ```
@@ -538,6 +539,8 @@ the way SQL treats `NULL`, on every provider, in Free and Pro alike:
 - A `null` inside the list of `Contains` is ignored: `[a, null]` filters as `[a]`. To match the objects without a value,
   add `|| p.F == null`.
 - `p.F == null` and `p.F != null` select exactly the objects without and with a value.
+- `p.F > x`, `>=`, `<`, `<=` with an `x` that holds `null` find nothing, and so does their negation `!(p.F > x)`, as for
+  a field without a value; in C# the negation would be true.
 - One exception: on SQL Server Free a negated comparison of a list item's `Id`, `Value` or `Alias`, such as
   `!(p.Status.Id == id)` or `!ids.Contains(p.Status.Id)`, also returns the objects without a list item.
 

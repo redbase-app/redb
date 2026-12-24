@@ -99,10 +99,48 @@ public sealed class PostgresProvider : IDataProvider, IParallelImportProvider
 
         // The target keeps its own _types rows: they are the built-in types of this build (the file may carry those of an
         // older one), and ImportService adds only the file's types the target lacks.
-        foreach (var table in RedbTables.Where(t => t != "_types"))
+        var tables = RedbTables.Where(t => t != "_types").ToArray();
+        await RefuseReferencesFromOtherTablesAsync(tables, ct);
+
+        // One statement without CASCADE: the redb tables may reference each other, and a table that is not of redb is
+        // never emptied with them.
+        await using var cmd = new NpgsqlCommand($"TRUNCATE TABLE {string.Join(", ", tables)}", _connection, _transaction);
+        await cmd.ExecuteNonQueryAsync(ct);
+    }
+
+    /// <summary>
+    /// Stops the import when a table that is not of redb has a foreign key to one of the tables the cleaning empties,
+    /// and names the table and the key: PostgreSQL empties a referenced table only together with those that reference it.
+    /// </summary>
+    private async Task RefuseReferencesFromOtherTablesAsync(string[] tables, CancellationToken ct)
+    {
+        var keys = new List<string>();
+        await using (var read = new NpgsqlCommand("""
+            SELECT n.nspname || '.' || t.relname, c.conname::text, p.relname::text
+            FROM pg_constraint c
+            JOIN pg_class t ON t.oid = c.conrelid
+            JOIN pg_namespace n ON n.oid = t.relnamespace
+            JOIN pg_class p ON p.oid = c.confrelid
+            JOIN pg_namespace pn ON pn.oid = p.relnamespace
+            WHERE c.contype = 'f'
+              AND c.conparentid = 0 -- a key of a partition is named by its partitioned table
+              AND pn.nspname = current_schema() AND p.relname = ANY(@tables)
+              AND NOT (n.nspname = current_schema() AND t.relname = ANY(@tables))
+            ORDER BY 1, 2
+            """, _connection, _transaction))
         {
-            await using var cmd = new NpgsqlCommand($"TRUNCATE TABLE {table} CASCADE", _connection, _transaction);
-            await cmd.ExecuteNonQueryAsync(ct);
+            read.Parameters.AddWithValue("tables", tables);
+            await using var reader = await read.ExecuteReaderAsync(ct);
+            while (await reader.ReadAsync(ct))
+                keys.Add($"{reader.GetString(0)} (key {reader.GetString(1)} to {reader.GetString(2)})");
+        }
+
+        if (keys.Count > 0)
+        {
+            throw new InvalidOperationException(
+                "Tables that are not of redb reference the tables --clean empties, and PostgreSQL would empty them too: " +
+                $"{string.Join("; ", keys)}. Drop these foreign keys, run the import, then create them again. " +
+                "Nothing was imported; the database is unchanged.");
         }
     }
 

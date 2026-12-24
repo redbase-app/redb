@@ -3,6 +3,72 @@
 What to check and change when moving to a new version. Each section lists the changes that need action;
 [CHANGELOG.md](CHANGELOG.md) has the full list of what changed.
 
+## 4.8.2
+
+### Three _objects indexes with _date_modify: rebuild them once
+
+All providers, databases created before the change below. The index check at start-up and `redb indexes check` name
+three indexes as defined otherwise: `IX__objects__parent_id_descendant_lookup`, `IX__objects__scheme_parent_date_create`
+and `IX__objects__scheme_parent_owner`. The index found carries `_date_modify` (in INCLUDE on PostgreSQL and SQL Server,
+in the key on SQLite) on top of the expected columns; the finding now names the script that rebuilds it.
+
+The expected form leaves `_date_modify` out on purpose. The column changes on every save, so an index that carries it
+gets a new entry for every saved object. On PostgreSQL it costs more: an update that changes a column of any index,
+included columns too, cannot be a HOT update, so every save also writes a new entry into every other index of
+`_objects`. Reads lose nothing: no query needs `_date_modify` from these indexes.
+
+The change shipped without a step for existing databases: on PostgreSQL with module 0.7.14, without a changelog line;
+on SQL Server and SQLite in 4.6.0. The schema scripts only build an index that is missing, and the repair never changes
+an index defined otherwise, so an older database keeps the old form until the script runs.
+
+Action: run `rebuild_objects_indexes_without_date_modify.sql` once per database. It is in `sql/maintenance/` of the
+provider package (`redb.Postgres`, `redb.MSSql`, `redb.SQLite`) and of the source repository. Nothing runs it
+automatically.
+
+- PostgreSQL (`psql -d <database> -f ...`, not inside a transaction): each index is built next to the old one with
+  `CREATE INDEX CONCURRENTLY`, the old one is dropped and the new one takes its name. Reads and writes go on; each step
+  needs free disk space for the new index. An interrupted run leaves an INVALID index named `*_new`: drop it and run the
+  file again.
+- SQL Server (`sqlcmd -S <server> -d <database> -i ...`): each index is rebuilt in place with `DROP_EXISTING = ON`, a
+  missing one is created. Without `ONLINE = ON` writes to `_objects` wait while each index is rebuilt; on Enterprise,
+  Developer and Azure SQL add `ONLINE = ON` to the `WITH` clauses to keep writes going.
+- SQLite (`sqlite3 <file> < ...`, with the application stopped or idle): each index is dropped and created again in one
+  transaction; the file is locked for writing meanwhile, and a failure leaves the old indexes in place.
+
+Running the file again on a database that already has the expected form only costs one more rebuild.
+
+### An import with --clean does not empty the tables of others
+
+On PostgreSQL `redb import --clean` emptied every table with a foreign key to a redb table, and every table that
+references those, tables of your own included. Now it empties redb tables only. When a table that is not of redb
+references one the cleaning empties, the import stops before it changes anything and names the table and the key. On
+SQL Server and SQLite `--clean` never emptied such tables.
+
+Action: only a PostgreSQL database where a table of yours has a foreign key to a redb table is affected. This query
+lists the keys (replace `public` if redb lives in another schema):
+
+```sql
+WITH redb AS (
+    SELECT oid FROM pg_class
+    WHERE relnamespace = 'public'::regnamespace
+      AND relname IN ('_values', '_list_items', '_objects', '_permissions', '_functions', '_dependencies',
+                      '_migrations', '_structures', '_schemes', '_users_roles', '_users', '_roles', '_lists', '_links'))
+SELECT conrelid::regclass AS your_table, conname AS key, confrelid::regclass AS redb_table,
+       pg_get_constraintdef(oid) AS definition
+FROM pg_constraint
+WHERE contype = 'f' AND conparentid = 0
+  AND confrelid IN (SELECT oid FROM redb) AND conrelid NOT IN (SELECT oid FROM redb)
+ORDER BY 1, 2;
+```
+
+1. Keep the definitions the query returns.
+2. Drop each key: `ALTER TABLE <your_table> DROP CONSTRAINT <key>;`
+3. Run the import. Your tables keep their rows.
+4. Create each key again: `ALTER TABLE <your_table> ADD CONSTRAINT <key> <definition>;`. PostgreSQL checks the rows then:
+   one that points to an object the file does not hold is refused; correct or delete it first.
+
+A script that relied on `--clean` to empty such a table has to empty it itself.
+
 ## 4.8.1
 
 ### Object hashes of some values change; re-save subtree unique keys
@@ -511,6 +577,16 @@ Queries through `IRedbService` and `IRedbQueryable<TProps>` are not affected.
   batches of the Pro providers. Send statements of your own through `QueryAsync<T>(...)`, `ExecuteJsonAsync(...)` and
   `ExecuteAsync(...)` inside a transaction.
 - Delete `using redb.Core.Pro.Query.Models;` where it stands: the namespace is gone.
+
+## 4.7.9
+
+### A change of a property's collection kind over stored values stops the sync
+
+A change of the collection kind of a property (a single value, an array or a dictionary) is not converted. With values
+stored, the sync of that scheme stops with `RedbCollectionKindChangeException` (scheme, property, stored and declared
+kind); before, the kind flipped over the stored rows, which the new class read wrong (a single value as an empty array,
+an array as null) until a save dropped them. Give the new shape a new property name, or move the values by hand before
+the upgrade. A property with no stored values changes its kind as before.
 
 ## 4.7.5
 

@@ -52,6 +52,7 @@ public abstract class PageValuesGraphTestsBase
             ["b"] = new() { Code = $"dict-b-{tag}", Inner = new PageGraphInner { Level = 2, Note = $"dict-inner-b-{tag}" } },
             ["a"] = new() { Code = $"dict-a-{tag}", Parts = new List<PageGraphInner> { new() { Level = 3, Note = $"dict-part-{tag}" } } },
         },
+        Notes = new() { ["b"] = $"note-{tag}", [""] = $"empty-key-{tag}" },
         Numbers = Enumerable.Range(0, 12).Select(i => 1000 - i).ToList(),
         Empty = new List<string>(),
         Missing = null,

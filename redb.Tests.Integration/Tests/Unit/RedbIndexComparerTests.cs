@@ -70,4 +70,55 @@ public class RedbIndexComparerTests
     [Fact]
     public void RepairResult_TheFourParameterConstructorOf480_StillBuilds_WithNoDuplicates()
         => new RedbIndexRepairResult([], [], [], null).Duplicates.Should().BeEmpty();
+
+    private const string DateModifyScript = "rebuild_objects_indexes_without_date_modify.sql";
+
+    private static RedbExpectedIndex ObjectsIndex(string name, string[] key, string[]? include = null)
+        => new(name, "_objects", false, key, include ?? [], $"CREATE INDEX {name}");
+
+    private static RedbIndexShape ObjectsShape(string name, string[] key, string[]? include = null)
+        => new() { Name = name, Table = "_objects", KeyColumns = key, IncludedColumns = include ?? [] };
+
+    [Theory]
+    [InlineData("IX__objects__parent_id_descendant_lookup")]
+    [InlineData("IX__objects__scheme_parent_date_create")]
+    [InlineData("IX__objects__scheme_parent_owner")]
+    public void Differs_OnlyByDateModifyInInclude_NamesTheRebuildScript(string name)
+    {
+        var report = RedbIndexComparer.Compare(
+            [ObjectsIndex(name, ["_id_scheme", "_id_parent"], ["_id", "_id_owner", "_date_create"])],
+            [ObjectsShape(name, ["_id_scheme", "_id_parent"], ["_id", "_id_owner", "_date_create", "_date_modify"])]);
+
+        var finding = report.Findings.Single();
+        finding.State.Should().Be(RedbIndexState.Differs);
+        finding.ToString().Should().Contain("sql/maintenance/" + DateModifyScript);
+    }
+
+    [Fact]
+    public void Differs_OnlyByDateModifyInTheKey_SqliteShape_NamesTheRebuildScript()
+    {
+        const string name = "IX__objects__scheme_parent_owner";
+        var report = RedbIndexComparer.Compare(
+            [ObjectsIndex(name, ["_id_scheme", "_id_parent", "_id", "_id_owner", "_date_create", "_name"])],
+            [ObjectsShape(name, ["_id_scheme", "_id_parent", "_id", "_id_owner", "_date_create", "_date_modify", "_name"])]);
+
+        report.Findings.Single().ToString().Should().Contain(DateModifyScript);
+    }
+
+    [Fact]
+    public void Differs_OtherwiseOrOnAnotherIndex_HasNoRebuildHint()
+    {
+        var report = RedbIndexComparer.Compare(
+            [
+                ObjectsIndex("IX__objects__scheme_parent_owner", ["_id_scheme", "_id_parent"], ["_id", "_name"]),
+                ObjectsIndex("IX__objects__other", ["_id_scheme"], ["_id"]),
+            ],
+            [
+                ObjectsShape("IX__objects__scheme_parent_owner", ["_id_scheme", "_id_parent"], ["_id", "_date_modify"]),
+                ObjectsShape("IX__objects__other", ["_id_scheme"], ["_id", "_date_modify"]),
+            ]);
+
+        report.Findings.Should().HaveCount(2);
+        report.Findings.Should().OnlyContain(f => f.State == RedbIndexState.Differs && !f.ToString().Contains(DateModifyScript));
+    }
 }

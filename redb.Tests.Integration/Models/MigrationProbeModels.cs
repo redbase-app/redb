@@ -103,3 +103,25 @@ public class MigrationUniqueProbeMigration : IRedbMigration<MigrationUniqueProbe
                .ComputedFrom(p => p.Quantity * p.Price);
     }
 }
+
+/// <summary>
+/// A plain DefaultValue, then the Transform of <see cref="MigrationTransformMigration"/> under When(...): this version
+/// does not apply the condition, so the list is refused before its first migration writes.
+/// </summary>
+public class MigrationWhenTransformMigration : IRedbMigration<MigrationEditProbeProps>
+{
+    public void Configure(IMigrationBuilder<MigrationEditProbeProps> builder)
+    {
+        builder.Property(p => p.Status).DefaultValue("Active");
+        builder.Property(p => p.Phone).When(p => p.Status == "Pending").Transform(v => v.Replace("-", ""));
+    }
+}
+
+/// <summary>The advice of the refusal for a condition on an empty value: ?? in ComputedFrom, no When.</summary>
+public class MigrationCoalesceComputedMigration : IRedbMigration<MigrationEditProbeProps>
+{
+    public void Configure(IMigrationBuilder<MigrationEditProbeProps> builder)
+    {
+        builder.Property(p => p.Status).ComputedFrom(p => p.Status ?? "Active");
+    }
+}

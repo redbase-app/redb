@@ -5,6 +5,7 @@ using redb.Core.Configuration;
 using redb.Core.Models.Configuration;
 using redb.Core.Models.Roles;
 using redb.Core.Models.Users;
+using redb.Tests.Integration.Models;
 
 namespace redb.Tests.Integration.Tests.Base;
 
@@ -62,6 +63,40 @@ public abstract class UserConfigurationServiceTestsBase
         await service.SetRoleConfigurationAsync(role.Id, null);
         var neither = await service.GetEffectiveConfigurationAsync(user.Id);
         neither.MaxLoadDepth.Should().NotBe(7, "the role's configuration is cleared and the cache of its users dropped");
+    }
+
+    /// <summary>
+    /// The scheme of the user configuration has a version: its sync deletes the field a database upgraded from 3.x still
+    /// holds (EnableLazyLoadingForProps), which an equal version only kept and warned about at every start. A healthy
+    /// database only records the version.
+    /// </summary>
+    [Fact]
+    public async Task TheUserConfigurationScheme_DropsTheFieldOf3x_AndAHealthyOneOnlyRecordsItsVersion()
+    {
+        var scheme = (await Redb.SyncSchemeAsync<UserConfigurationProps>()).Id;
+        async Task<long[]> StructuresAsync() => (await Redb.Context.QueryAsync<long>(
+            $"SELECT _id FROM _structures WHERE _id_scheme = {scheme} ORDER BY _id")).ToArray();
+        async Task<long?> VersionAsync() => await Redb.Context.ExecuteScalarAsync<long?>(
+            $"SELECT CAST(_version AS BIGINT) FROM _schemes WHERE _id = {scheme}");
+        async Task SyncFromVersionZeroAsync()
+        {
+            await Redb.Context.ExecuteAsync($"UPDATE _schemes SET _version = 0 WHERE _id = {scheme}");
+            Redb.Cache.Clear();
+            await Redb.SyncSchemeAsync<UserConfigurationProps>();
+        }
+
+        var healthy = await StructuresAsync();
+        await SyncFromVersionZeroAsync();
+        (await StructuresAsync()).Should().Equal(healthy, "a healthy database keeps every structure");
+        (await VersionAsync()).Should().Be(1);
+
+        var threeX = (await Redb.SyncSchemeAsync<UserConfigurationThreeXProps>()).Id;
+        await Redb.Context.ExecuteAsync($"UPDATE _structures SET _id_scheme = {scheme} WHERE _id_scheme = {threeX}");
+        await Redb.Context.ExecuteAsync($"DELETE FROM _schemes WHERE _id = {threeX}");
+        (await StructuresAsync()).Should().HaveCount(healthy.Length + 1, "precondition: the field of 3.x is in the scheme");
+        await SyncFromVersionZeroAsync();
+        (await StructuresAsync()).Should().Equal(healthy, "the sync deletes the field of 3.x instead of holding it back");
+        (await VersionAsync()).Should().Be(1);
     }
 
     [Fact]

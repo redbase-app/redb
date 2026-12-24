@@ -1335,11 +1335,11 @@ public abstract partial class RedbServiceBase : IRedbService
             provider, deployed, own);
     }
 
-    private async Task<string?> ReadPvtModuleVersionAsync(string versionFn)
+    private async Task<string?> ReadPvtModuleVersionAsync(string versionFn, CancellationToken cancellationToken = default)
     {
         try
         {
-            return await _context.ExecuteScalarAsync<string>($"SELECT {versionFn}()");
+            return await _context.ExecuteScalarAsync<string>($"SELECT {versionFn}()", Array.Empty<object>(), cancellationToken);
         }
         catch (Exception ex) when (Data.DbErrorClassifier.IsUndefinedFunction(ex))
         {

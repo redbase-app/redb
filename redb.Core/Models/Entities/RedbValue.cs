@@ -121,7 +121,7 @@ namespace redb.Core.Models.Entities
         /// Check if this is an array/collection element.
         /// </summary>
         [JsonIgnore]
-        public bool IsArrayElement => !string.IsNullOrEmpty(ArrayIndex);
+        public bool IsArrayElement => ArrayIndex != null;
 
         public override string ToString()
         {

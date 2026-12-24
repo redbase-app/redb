@@ -83,4 +83,7 @@ public class PostgresIndexRepairTests : IndexRepairTestsBase
     protected override string DropIndexSql(string table, string index) => $"DROP INDEX \"{index}\"";
 
     protected override string CreateOtherIndexSql(string index) => $"CREATE INDEX \"{index}\" ON _objects (_note)";
+
+    protected override string[] MakeSchemaOlderSql =>
+        ["CREATE OR REPLACE FUNCTION pvt_module_version() RETURNS text LANGUAGE sql IMMUTABLE AS 'SELECT ''0.6.0''::text'"];
 }

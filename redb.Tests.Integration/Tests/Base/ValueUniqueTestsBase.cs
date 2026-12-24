@@ -446,4 +446,99 @@ public abstract class ValueUniqueTestsBase : IAsyncLifetime
     private Task<long?> RowsOfKeyAsync(string key) => Redb.Context.ExecuteScalarAsync<long?>(
         $"SELECT COUNT(*) FROM _objects WHERE _value_unique = '{key}' AND _id_scheme = " +
         "(SELECT _id FROM _schemes WHERE _name = 'UniqueOrder')");
+
+    // ============================================================
+    // === AddNewObjectsAsync writes the key ===
+    // ============================================================
+
+    [Fact]
+    public async Task AddNewObjects_WritesTheObjectKey_AndTheKeyIsEnforced()
+    {
+        await SyncAsync();
+        var key = $"AN-{Guid.NewGuid():N}";
+        var id = (await Redb.AddNewObjectsAsync(new[] { Order(key) }))[0];
+
+        (await Redb.LoadAsync<UniqueOrderProps>(id, depth: 1))!.ValueUnique.Should().Be(key);
+        (await Redb.Query<UniqueOrderProps>().WhereRedb(o => o.ValueUnique == key).ToListAsync())
+            .Should().ContainSingle().Which.id.Should().Be(id);
+
+        var byAdd = async () => await Redb.AddNewObjectsAsync(new[] { Order(key, "second") });
+        (await byAdd.Should().ThrowAsync<RedbUniqueViolationException>()).Which.Kind.Should().Be(RedbUniqueViolationKind.ObjectKey);
+        var bySave = async () => await Redb.SaveAsync(Order(key, "third"));
+        await bySave.Should().ThrowAsync<RedbUniqueViolationException>();
+    }
+
+    [Fact]
+    public async Task AddNewObjects_TwoObjectsWithOneKey_InOneBatch_AreRefused_AndNeitherIsWritten()
+    {
+        await SyncAsync();
+        var key = $"AN-PAIR-{Guid.NewGuid():N}";
+
+        var act = async () => await Redb.AddNewObjectsAsync(new[] { Order(key, "a"), Order(key, "b") });
+        await act.Should().ThrowAsync<RedbUniqueViolationException>();
+        (await Redb.Query<UniqueOrderProps>().WhereRedb(o => o.ValueUnique == key).ToListAsync()).Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task AddNewObjects_WritesTheKeyOfANestedObject()
+    {
+        await Redb.SyncSchemeAsync<GraphNodeProps>();
+        var key = $"AN-NESTED-{Guid.NewGuid():N}";
+        var root = new RedbObject<GraphNodeProps>
+        {
+            name = "vu-root",
+            Props = new GraphNodeProps
+            {
+                Title = "root",
+                Left = new RedbObject<GraphNodeProps> { name = "vu-leaf", ValueUnique = key, Props = new GraphNodeProps { Title = "leaf" } },
+            },
+        };
+
+        await Redb.AddNewObjectsAsync(new[] { root });
+
+        var leaf = (await Redb.Query<GraphNodeProps>().WhereRedb(o => o.ValueUnique == key).ToListAsync()).Should().ContainSingle().Which;
+        leaf.id.Should().Be(root.Props.Left!.id);
+    }
+
+    [Fact]
+    public async Task AddNewObjects_WritesThePropertyKey_FoundByGetByUnique()
+    {
+        await SyncAsync();
+        var code = $"AN-CODE-{Guid.NewGuid():N}";
+        var obj = Order(null);
+        obj.Props.Code = code;
+        var id = (await Redb.AddNewObjectsAsync(new[] { obj }))[0];
+
+        (await Redb.GetByUniqueAsync<UniqueOrderProps>(p => p.Code, code))!.id.Should().Be(id);
+        var dup = Order(null, "second");
+        dup.Props.Code = code;
+        var act = async () => await Redb.AddNewObjectsAsync(new[] { dup });
+        await act.Should().ThrowAsync<RedbUniqueViolationException>();
+    }
+
+    /// <summary>
+    /// An object added before without its key (the column was not written) gets it by a load and a save with the key;
+    /// a second such object with the same key is refused.
+    /// </summary>
+    [Fact]
+    public async Task AnObjectAddedWithoutItsKey_GetsItByALoadAndASave_AndADuplicateIsRefused()
+    {
+        await SyncAsync();
+        var key = $"AN-LATE-{Guid.NewGuid():N}";
+        var ids = await Redb.AddNewObjectsAsync(new[] { Order(null, "a"), Order(null, "b") });
+        foreach (var id in ids)
+            await Redb.Context.ExecuteAsync($"UPDATE _objects SET _value_unique = NULL WHERE _id = {id}");
+
+        var first = (await Redb.LoadAsync<UniqueOrderProps>(ids[0], depth: 1))!;
+        first.ValueUnique = key;
+        await Redb.SaveAsync(first);
+        (await Redb.LoadAsync<UniqueOrderProps>(ids[0], depth: 1))!.ValueUnique.Should().Be(key);
+        (await Redb.Query<UniqueOrderProps>().WhereRedb(o => o.ValueUnique == key).ToListAsync())
+            .Should().ContainSingle().Which.id.Should().Be(ids[0]);
+
+        var second = (await Redb.LoadAsync<UniqueOrderProps>(ids[1], depth: 1))!;
+        second.ValueUnique = key;
+        var act = async () => await Redb.SaveAsync(second);
+        await act.Should().ThrowAsync<RedbUniqueViolationException>();
+    }
 }

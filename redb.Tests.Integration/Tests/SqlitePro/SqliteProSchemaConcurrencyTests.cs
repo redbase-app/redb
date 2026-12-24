@@ -140,6 +140,60 @@ public class SqliteProSchemaConcurrencyTests : IDisposable
     }
 
     [Fact]
+    public async Task NewType_ServicesSavingItTogether_AllSucceed()
+    {
+        // The save of a type no start has synced creates its scheme (AutoSyncSchemesOnSave). That sync went through
+        // the scheme sync the Pro providers resolved from the container, which had no schema lock: services saving a
+        // new type at once inserted the same scheme and structures, and all but one failed on the unique keys.
+        var failures = new List<string>();
+        for (var attempt = 0; attempt < 6; attempt++)
+        {
+            var path = NewFile();
+            var providers = Enumerable.Range(0, 4).Select(_ => Build(path)).ToList();
+            try
+            {
+                var nodes = new List<IRedbService>();
+                foreach (var sp in providers)
+                {
+                    var redb = sp.GetRequiredService<IRedbService>();
+                    // No assembly with schemes: the start leaves the probe type to the first save.
+                    await redb.InitializeAsync(ensureCreated: true, typeof(object).Assembly);
+                    nodes.Add(redb);
+                }
+
+                var start = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                var round = attempt;
+                var saves = nodes.Select((node, i) => Task.Run(async () =>
+                {
+                    await start.Task;
+                    try
+                    {
+                        await node.SaveAsync(new redb.Core.Models.Entities.RedbObject<redb.Tests.Integration.Models.SchemaLockSyncProbeProps>
+                        {
+                            name = $"probe-{i}",
+                            Props = new() { Title = "t", Count = i, Part = new() { City = "c" } }
+                        });
+                        return null;
+                    }
+                    catch (Exception ex)
+                    {
+                        return $"attempt {round}, node {i}: {ex.GetType().Name}: {ex.Message}";
+                    }
+                })).ToList();
+                start.SetResult();
+                failures.AddRange((await Task.WhenAll(saves)).Where(f => f != null).Select(f => f!));
+            }
+            finally
+            {
+                foreach (var sp in providers)
+                    await sp.DisposeAsync();
+            }
+        }
+
+        failures.Should().BeEmpty();
+    }
+
+    [Fact]
     public async Task RootDuplicates_EmptyOnesRemoved_OneWithValuesWaitsForTheHandFix()
     {
         // As on PostgreSQL, but the file tries again at every start, not at a module upgrade.

@@ -9,6 +9,44 @@ namespace redb.Core;
 public abstract partial class RedbServiceBase
 {
     /// <summary>
+    /// The schema version the database states and the one this build requires, when the database is behind; null when
+    /// it is current or newer. PostgreSQL and SQL Server state it through the module function.
+    /// </summary>
+    protected virtual async Task<(string? Deployed, string Required)?> OutdatedSchemaAsync(CancellationToken cancellationToken)
+    {
+        var versionFn = SqlDialect.Query_PvtModuleVersionFunction();
+        var required = SqlDialect.Query_PvtRequiredVersion();
+        if (string.IsNullOrEmpty(versionFn) || string.IsNullOrWhiteSpace(required))
+            return null;
+        var deployed = await ReadPvtModuleVersionAsync(versionFn, cancellationToken);
+        return string.Equals(deployed, required, StringComparison.Ordinal) || Data.ModuleCompatibility.IsNewer(deployed, required)
+            ? null
+            : (deployed, required);
+    }
+
+    /// <summary>How the operator brings a schema that is behind up to date, the closing sentence of the refusal.</summary>
+    protected virtual string SchemaUpgradeAdvice =>
+        "Bring the schema up to date first: start an application of this redb version on the database once, or have the "
+        + "schema owner run the script of `redb schema --upgrade`, then check or repair the indexes again.";
+
+    /// <summary>
+    /// The index check and the repair compare the database with the indexes of this build, which may name columns an
+    /// older schema lacks: on such a database they stop with <see cref="Exceptions.RedbSchemaOutdatedException"/>, and
+    /// on one without the schema with <see cref="Exceptions.RedbSchemaMissingException"/>, before any statement of
+    /// their own. Neither upgrades anything.
+    /// </summary>
+    private async Task RefuseIndexWorkOnOutdatedSchemaAsync(CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (!await TableExistsAsync("_schemes"))
+            throw new Exceptions.RedbSchemaMissingException(DatabaseTypeName);
+        if (await OutdatedSchemaAsync(cancellationToken) is not { } outdated)
+            return;
+        throw new Exceptions.RedbSchemaOutdatedException(DatabaseTypeName, outdated.Deployed, outdated.Required,
+            "the index check compares with the indexes of this version and does not upgrade the schema", SchemaUpgradeAdvice);
+    }
+
+    /// <summary>
     /// Whether this service moved the database to the module version of this build (created the schema, or applied the
     /// module bundle), and from which version: null for a database it created. A Pro module builds its indexes at such a
     /// step only, and only when the step comes from below the version that brought them; at any other start a missing
@@ -58,6 +96,12 @@ public abstract partial class RedbServiceBase
     /// <inheritdoc />
     public async Task<RedbIndexReport> CheckBaseIndexesAsync(CancellationToken cancellationToken = default)
     {
+        await RefuseIndexWorkOnOutdatedSchemaAsync(cancellationToken);
+        return await CompareBaseIndexesAsync(cancellationToken);
+    }
+
+    private async Task<RedbIndexReport> CompareBaseIndexesAsync(CancellationToken cancellationToken)
+    {
         var expected = ExpectedIndexes;
         if (expected.Count == 0)
             return new RedbIndexReport(Array.Empty<RedbIndexFinding>(), 0);
@@ -70,10 +114,11 @@ public abstract partial class RedbServiceBase
     {
         bool Wanted(RedbIndexFinding f) => names == null || names.Contains(f.Name, StringComparer.OrdinalIgnoreCase);
 
+        await RefuseIndexWorkOnOutdatedSchemaAsync(cancellationToken);
         await using (await AcquireSchemaLockAsync(cancellationToken))
         {
             // Asked again under the lock: another process may have built some meanwhile.
-            var report = await CheckBaseIndexesAsync(cancellationToken);
+            var report = await CompareBaseIndexesAsync(cancellationToken);
             var differs = report.Findings.Where(f => f.State == RedbIndexState.Differs && Wanted(f)).ToList();
             var todo = report.Repairable.Where(Wanted).ToList();
             if (todo.Count == 0)

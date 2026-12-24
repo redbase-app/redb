@@ -964,8 +964,8 @@ public class MsSqlDialect : ISqlDialect
         "SELECT _id as Id FROM _objects WHERE _id IN (SELECT CAST(value AS BIGINT) FROM STRING_SPLIT(@p0, ','))";
 
     public string ObjectStorage_SelectExistingCreateDates() =>
-        "SELECT o._id as Id, o._date_create as DateCreate, s._structure_hash as SchemeHash, s._id as SchemeId FROM _objects o JOIN _schemes s ON s._id = o._id_scheme WHERE o._id IN (SELECT CAST(value AS BIGINT) FROM STRING_SPLIT(@p0, ',')) " +
-        "UNION ALL SELECT 0, NULL, s._structure_hash, s._id FROM _schemes s WHERE s._id IN (SELECT CAST(value AS BIGINT) FROM STRING_SPLIT(@p1, ','))";
+        "SELECT o._id as Id, o._date_create as DateCreate, s._structure_hash as SchemeHash, s._id as SchemeId, o._hash as ObjectHash FROM _objects o JOIN _schemes s ON s._id = o._id_scheme WHERE o._id IN (SELECT CAST(value AS BIGINT) FROM STRING_SPLIT(@p0, ',')) " +
+        "UNION ALL SELECT 0, NULL, s._structure_hash, s._id, NULL FROM _schemes s WHERE s._id IN (SELECT CAST(value AS BIGINT) FROM STRING_SPLIT(@p1, ','))";
 
     public string ObjectStorage_SelectIdHashPairs() =>
         "SELECT _id as Id, _hash as Hash FROM _objects WHERE _id IN (SELECT CAST(value AS BIGINT) FROM STRING_SPLIT(@p0, ','))";
@@ -991,13 +991,13 @@ public class MsSqlDialect : ISqlDialect
     // ============================================================
     
     public string Lists_SelectById() =>
-        "SELECT _id, _name FROM _lists WHERE _id = @p0";
+        "SELECT _id, _name, _alias FROM _lists WHERE _id = @p0";
     
     public string Lists_SelectByName() =>
-        "SELECT _id, _name FROM _lists WHERE _name = @p0";
+        "SELECT _id, _name, _alias FROM _lists WHERE _name = @p0";
     
     public string Lists_SelectAll() =>
-        "SELECT _id, _name FROM _lists ORDER BY _name";
+        "SELECT _id, _name, _alias FROM _lists ORDER BY _name";
     
     public string Lists_Insert() =>
         "INSERT INTO _lists (_id, _name, _alias) VALUES (@p0, @p1, @p2)";

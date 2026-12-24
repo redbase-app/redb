@@ -221,7 +221,9 @@ public interface IRedbQueryable<TProps> where TProps : class, new()
     /// Uses SQL operators $level: {$gt: N}, {$lt: N}, etc.
     /// </summary>
     /// <param name="levelCondition">Condition for level (e.g.: level => level > 2); levels count from the node the
-    /// query starts from (0; the real root for TreeQuery&lt;T&gt;())</param>
+    /// query starts from (0; the real root for TreeQuery&lt;T&gt;()). The level is compared with a value (==, &lt;,
+    /// &lt;=, &gt;, &gt;=, on either side, a variable read by its value), and such comparisons may be joined by &amp;&amp;
+    /// into a range; any other condition throws <see cref="System.NotSupportedException"/>.</param>
     /// <returns>Query with level condition filter</returns>
     IRedbQueryable<TProps> WhereLevel(Expression<Func<int, bool>> levelCondition);
     

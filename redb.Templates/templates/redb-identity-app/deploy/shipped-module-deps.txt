@@ -1,9 +1,9 @@
-# Assemblies the worker of redb-identity-full:4.8.1 already provides. A module dependency present here is
+# Assemblies the worker of redb-identity-full:4.8.2 already provides. A module dependency present here is
 # NOT packed into the .tpkg; every other dependency travels inside the package.
 #
 # Two sources:
 #   - the Tsak worker itself: /app/worker/*.dll and /app/worker/Libs/shared/*.dll of the image (the same set
-#     as redb-tsak-worker:4.8.1), and the ASP.NET Core shared-framework assemblies of its base image that this
+#     as redb-tsak-worker:4.8.2), and the ASP.NET Core shared-framework assemblies of its base image that this
 #     list carries (Microsoft.Extensions.*, System.Diagnostics.EventLog, System.Security.Cryptography.Pkcs): the
 #     worker binds them from /usr/share/dotnet/shared, and a copy inside the package would give ILogger,
 #     IConfiguration or IOptions a second type identity;

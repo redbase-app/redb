@@ -52,6 +52,43 @@ public abstract class ListTestsBase
         }
     }
 
+    /// <summary>A list read by name (so cached), deleted and created again under the name: the name finds the new one.</summary>
+    [Fact]
+    public async Task AListDeletedAndCreatedAgain_IsFoundByNameAsTheNewOne_AndNotByTheOldId()
+    {
+        var name = $"ListTest_Recreated_{Guid.NewGuid():N}";
+        var first = await Redb.ListProvider.SaveListAsync(RedbList.Create(name));
+        (await Redb.ListProvider.GetListByNameAsync(name))!.Id.Should().Be(first.Id);
+        (await Redb.ListProvider.GetListAsync(first.Id)).Should().NotBeNull();
+
+        (await Redb.ListProvider.DeleteListAsync(first.Id)).Should().BeTrue();
+        var second = await Redb.ListProvider.SaveListAsync(RedbList.Create(name));
+
+        (await Redb.ListProvider.GetListByNameAsync(name))!.Id.Should().Be(second.Id);
+        (await Redb.ListProvider.GetListAsync(first.Id)).Should().BeNull("the old list is deleted");
+
+        await Redb.ListProvider.DeleteListAsync(second.Id);
+    }
+
+    /// <summary>A list read by name (so cached) and saved under a new name: the old name finds nothing, the new one finds it.</summary>
+    [Fact]
+    public async Task AListReadByNameAndRenamed_IsFoundByTheNewNameOnly()
+    {
+        var name = $"ListTest_Renamed_{Guid.NewGuid():N}";
+        var renamed = name + "_New";
+        await Redb.ListProvider.SaveListAsync(RedbList.Create(name));
+
+        var read = (await Redb.ListProvider.GetListByNameAsync(name))!;
+        read.Name = renamed;
+        await Redb.ListProvider.SaveListAsync(read);
+
+        (await Redb.ListProvider.GetListByNameAsync(name)).Should().BeNull("no list carries the old name");
+        (await Redb.ListProvider.GetListByNameAsync(renamed))!.Id.Should().Be(read.Id);
+        (await Redb.ListProvider.GetListAsync(read.Id))!.Name.Should().Be(renamed);
+
+        await Redb.ListProvider.DeleteListAsync(read.Id);
+    }
+
     [Fact]
     public async Task CreateList_Persists()
     {
@@ -61,6 +98,37 @@ public abstract class ListTestsBase
         saved.Name.Should().Be("ListTest_Create");
 
         await CleanupListAsync("ListTest_Create");
+    }
+
+    [Fact]
+    public async Task TheAliasOfAList_IsReadBack_ById_ByName_AndInTheListOfAll()
+    {
+        var name = $"ListTest_Alias_{Guid.NewGuid():N}";
+        var saved = await Redb.ListProvider.SaveListAsync(RedbList.Create(name, "The alias"));
+
+        (await Redb.ListProvider.GetListAsync(saved.Id))!.Alias.Should().Be("The alias");
+        (await Redb.ListProvider.GetListByNameAsync(name))!.Alias.Should().Be("The alias");
+        (await Redb.ListProvider.GetAllListsAsync()).Single(l => l.Id == saved.Id).Alias.Should().Be("The alias");
+
+        await CleanupListAsync(name);
+    }
+
+    /// <summary>A list read, renamed and saved keeps its alias: the save writes the alias it was read with.</summary>
+    [Fact]
+    public async Task AListReadRenamedAndSaved_KeepsItsAlias()
+    {
+        var name = $"ListTest_AliasKept_{Guid.NewGuid():N}";
+        var renamed = name + "_Renamed";
+        await Redb.ListProvider.SaveListAsync(RedbList.Create(name, "Kept"));
+
+        var read = (await Redb.ListProvider.GetListByNameAsync(name))!;
+        read.Name = renamed;
+        await Redb.ListProvider.SaveListAsync(read);
+
+        (await Redb.Context.ExecuteScalarAsync<string>($"SELECT _alias FROM _lists WHERE _id = {read.Id}"))
+            .Should().Be("Kept");
+
+        await CleanupListAsync(renamed);
     }
 
     [Fact]

@@ -436,4 +436,66 @@ public abstract class MigrationTestsBase
             _ => throw new ArgumentOutOfRangeException(nameof(kind), kind, null),
         };
     }
+
+    // ---- When(...): this version does not apply the condition ----
+
+    private Task<long?> EditProbeHistoryCountAsync(long schemeId) =>
+        Redb.Context.ExecuteScalarAsync<long?>($"SELECT COUNT(*) FROM _migrations WHERE _scheme_id = {schemeId}");
+
+    [Fact]
+    public async Task Migrate_WhenNotYetApplied_IsRefusedBeforeAnyWrite()
+    {
+        var schemeId = await ResetSchemeAsync<MigrationEditProbeProps>();
+        var id = await SaveEditProbeAsync(status: "Pending", phone: "12-34");
+        var status = await RootStructureIdAsync(schemeId, nameof(MigrationEditProbeProps.Status));
+        var phone = await RootStructureIdAsync(schemeId, nameof(MigrationEditProbeProps.Phone));
+        await Redb.Context.ExecuteAsync($"UPDATE _values SET _String = NULL WHERE _id_object = {id} AND _id_structure = {status}");
+
+        foreach (var dryRun in new[] { false, true })
+        {
+            var act = () => Redb.MigrateAsync<MigrationEditProbeProps, MigrationWhenTransformMigration>(_dialect, dryRun: dryRun);
+            var refusal = await act.Should().ThrowAsync<InvalidOperationException>();
+            refusal.Which.Message.Should().Contain(nameof(MigrationWhenTransformMigration))
+                .And.Contain($"{nameof(MigrationEditProbeProps)}.{nameof(MigrationEditProbeProps.Phone)}")
+                .And.Contain("When(...)");
+        }
+
+        (await StoredStringAsync(id, status)).Should().BeNull("the DefaultValue listed before the refused migration did not run");
+        (await StoredStringAsync(id, phone)).Should().Be("12-34");
+        (await EditProbeHistoryCountAsync(schemeId)).Should().Be(0);
+    }
+
+    [Fact]
+    public async Task Migrate_WhenAlreadyApplied_DoesNotBlock()
+    {
+        var schemeId = await ResetSchemeAsync<MigrationEditProbeProps>();
+        var id = await SaveEditProbeAsync(status: "Pending", phone: "12-34");
+        var phone = await RootStructureIdAsync(schemeId, nameof(MigrationEditProbeProps.Phone));
+
+        // The same Transform without the condition: the history row an earlier version wrote for the When migration.
+        await Redb.MigrateAsync<MigrationEditProbeProps, MigrationTransformMigration>(_dialect);
+
+        var results = await Redb.MigrateAsync<MigrationEditProbeProps, MigrationWhenTransformMigration>(_dialect);
+
+        results.Should().OnlyContain(r => r.Success, "{0}", string.Join(" | ", results.Select(r => r.Error)));
+        results.Should().Contain(r => r.PropertyName == nameof(MigrationEditProbeProps.Phone) && r.Skipped);
+        (await StoredStringAsync(id, phone)).Should().Be("1234");
+        (await EditProbeHistoryCountAsync(schemeId)).Should().Be(2);
+    }
+
+    [Fact]
+    public async Task Migrate_ComputedFromWithCoalesceOnItself_FillsOnlyTheEmptyValues()
+    {
+        var schemeId = await ResetSchemeAsync<MigrationEditProbeProps>();
+        var empty = await SaveEditProbeAsync(status: "Pending", phone: null);
+        var kept = await SaveEditProbeAsync(status: "Closed", phone: null);
+        var status = await RootStructureIdAsync(schemeId, nameof(MigrationEditProbeProps.Status));
+        await Redb.Context.ExecuteAsync($"UPDATE _values SET _String = NULL WHERE _id_object = {empty} AND _id_structure = {status}");
+
+        var results = await Redb.MigrateAsync<MigrationEditProbeProps, MigrationCoalesceComputedMigration>(_dialect);
+
+        results.Should().OnlyContain(r => r.Success, "{0}", string.Join(" | ", results.Select(r => r.Error)));
+        (await StoredStringAsync(empty, status)).Should().Be("Active");
+        (await StoredStringAsync(kept, status)).Should().Be("Closed");
+    }
 }
